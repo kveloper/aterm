@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Keep the entry point last so a truncated download cannot start the installer.
 set -euo pipefail
+# The Linux console may have only an ASCII font before agentlab starts.
+export LC_ALL=C LANG=C LANGUAGE=C
 
 install_agentlab() {
     local script=${BASH_SOURCE[0]:-} root
     if (( $# > 1 )) || [[ ${1:-} != "" && $1 != --build-only && $1 != --restore ]]; then
-        echo '사용법: bash install.sh [--build-only | --restore]' >&2
+        echo 'Usage: bash install.sh [--build-only | --restore]' >&2
         exit 2
     fi
 
@@ -22,7 +24,7 @@ install_agentlab() {
 
     # The script may be coming from stdin. Keep prompts and child programs off that pipe.
     if [[ -z ${1:-} && ! -t 0 ]] && ! ( : </dev/tty ) 2>/dev/null; then
-        echo "설치 확인을 위해 대화형 터미널에서 실행하세요." >&2
+        echo "Run this installer in an interactive terminal to confirm the boot change." >&2
         exit 1
     fi
     # Build under HOME because /tmp may be a small tmpfs or mounted noexec.
@@ -32,7 +34,7 @@ install_agentlab() {
     trap 'exit 143' TERM
     trap 'exit 129' HUP
 
-    echo "GitHub에서 agentlab 소스와 폰트를 다운로드합니다."
+    echo "Downloading the agentlab source code and font from GitHub..."
     curl -qfsSL --proto '=https' --proto-redir '=https' --retry 3 \
         -o "$work/source.tar.gz" https://codeload.github.com/kveloper/aterm/tar.gz/refs/heads/main
     mkdir "$work/source"
@@ -41,7 +43,7 @@ install_agentlab() {
     for file in Cargo.toml Cargo.lock build.rs native/display.c src/main.rs config.toml \
                 Pretendard-Medium.otf systemd/agentlab.service.in scripts/install-debian.sh scripts/restore.sh; do
         if [[ ! -s $root/$file ]]; then
-            echo "다운로드한 압축 파일에 $file 파일이 없습니다." >&2
+            echo "The downloaded archive is missing a required file: $file" >&2
             exit 1
         fi
     done

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export LC_ALL=C LANG=C LANGUAGE=C
 
 state=/var/lib/agentlab
 previous=$(sudo cat "$state/default-target")
@@ -9,4 +10,4 @@ sudo rm -f -- /etc/systemd/system/getty@tty1.service.d/90-agentlab.conf
 sudo systemctl daemon-reload
 sudo systemctl set-default "$previous"
 sudo rm -f -- "$state/default-target"
-echo "다음 부팅부터 기존 대상과 tty1 로그인을 사용합니다."
+echo "Boot settings restored. Reboot to use the previous boot target and tty1 login prompt."

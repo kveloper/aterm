@@ -8,11 +8,18 @@ export HOME="$sandbox/home with spaces" PATH="$sandbox/bin:$PATH" ARCHIVE="$sand
 export ENTRY="$repo/install.sh"
 mkdir -p "$HOME" "$sandbox/bin" "$sandbox/aterm-main" "$sandbox/caller"
 cd "$repo"
+# Installation runs before the graphical font is available.
+if LC_ALL=C grep -n '[^[:print:][:space:]]' install.sh scripts/install-debian.sh scripts/restore.sh; then
+    echo "Installer messages must use ASCII." >&2
+    exit 1
+fi
+export LANG=C.UTF-8 LANGUAGE=ko LC_ALL=C.UTF-8
 cp -r Cargo.toml Cargo.lock build.rs native src config.toml Pretendard-Medium.otf systemd scripts "$sandbox/aterm-main/"
 cd "$sandbox"
 cat >bin/curl <<'SH'
 #!/usr/bin/env bash
 set -eu
+[[ $LC_ALL == C && $LANG == C && $LANGUAGE == C ]]
 while [[ $1 != -o ]]; do shift; done
 [[ $3 == https://codeload.github.com/kveloper/aterm/tar.gz/refs/heads/main ]]
 cp "$ARCHIVE" "$2"
@@ -21,6 +28,7 @@ chmod +x bin/curl
 cat >aterm-main/scripts/install-debian.sh <<'SH'
 #!/usr/bin/env bash
 set -eu
+[[ $LC_ALL == C && $LANG == C && $LANGUAGE == C ]]
 cd -- "$(dirname -- "$0")/.."
 [[ -s Pretendard-Medium.otf && -s src/main.rs ]]
 if [[ $# == 0 ]]; then

@@ -1,32 +1,37 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export LC_ALL=C LANG=C LANGUAGE=C
 cd -- "$(dirname -- "$0")/.."
 unit=/etc/systemd/system/agentlab.service
 dropin=/etc/systemd/system/getty@tty1.service.d/90-agentlab.conf
 state=/var/lib/agentlab
 if [[ $EUID == 0 ]]; then
-    echo "sudo 사용이 가능한 일반 계정으로 실행하세요." >&2
+    echo "Run this script as a regular user with sudo privileges." >&2
     exit 1
 fi
 if [[ ${1:-} == --restore ]]; then
     exec bash scripts/restore.sh
 fi
 if [[ ${1:-} != --build-only ]] && { ! grep -qx 'ID=debian' /etc/os-release || [[ ! -d /run/systemd/system || ! -c /dev/tty1 ]] || ! compgen -G '/dev/dri/card*' >/dev/null; }; then
-    echo 'Debian 13 이상, systemd, tty1과 DRM 장치가 필요합니다.' >&2
+    echo 'This installer requires Debian 13 or later, systemd, tty1, and a DRM device.' >&2
     exit 1
 fi
 user=$(id -un)
 home=$(getent passwd "$user" | cut -d: -f6)
 [[ $user =~ ^[a-z_][a-z0-9_-]*$ && $home =~ ^/[a-zA-Z0-9_./-]+$ && $home == "$HOME" ]] || {
-    echo "사용자 이름과 홈 경로를 확인하세요." >&2
+    echo "Check your username and home directory path." >&2
     exit 1
 }
 if [[ ${1:-} != --build-only ]]; then
-    echo "다음 부팅부터 GUI 대신 tty1에서 $user 계정의 agentlab이 로그인 화면 없이 시작됩니다."
-    echo "물리적으로 접근하는 누구나 이 계정으로 명령을 실행할 수 있습니다."
-    echo "기존 바이너리와 서비스는 업데이트됩니다. 복구는 tty2에서 bash /usr/local/share/agentlab/restore.sh 를 사용하세요."
-    read -r -p '계속하려면 agentlab 입력 > ' answer
-    [[ $answer == agentlab ]] || exit 1
+    echo "On the next boot, agentlab will start on tty1 as $user without a login prompt."
+    echo "The graphical desktop will no longer start automatically."
+    echo "Anyone with physical access can run commands as $user."
+    echo "This will also update any existing agentlab binary and service."
+    read -r -p 'Type agentlab to confirm automatic login, or press Enter to cancel > ' answer
+    if [[ $answer != agentlab ]]; then
+        echo "Installation canceled."
+        exit 1
+    fi
 fi
 sudo apt-get update
 sudo apt-get install -y --no-remove --no-install-recommends \
@@ -74,4 +79,6 @@ sudo install -Dm644 "$tmp/getty.conf" "$dropin"
 sudo systemctl daemon-reload
 sudo systemctl enable NetworkManager.service agentlab.service
 sudo systemctl set-default multi-user.target
-echo "설치 완료. 재부팅하면 agentlab이 시작됩니다. Ctrl+Alt+F2로 복구용 로그인 화면을 열 수 있습니다."
+echo "Installation complete. Reboot to start agentlab."
+echo "To restore the previous boot settings, press Ctrl+Alt+F2, log in, and run:"
+echo "  bash /usr/local/share/agentlab/restore.sh"
