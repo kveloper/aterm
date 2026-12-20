@@ -4,6 +4,7 @@ mod editor;
 mod media;
 mod models;
 mod pictures;
+mod power;
 mod pty;
 mod quota;
 mod routine;
@@ -17,6 +18,7 @@ use agent::{Agent, Reply, Store};
 use command::Action;
 use editor::{Editor, Text};
 use media::Document;
+use power::Power;
 use pty::Pty;
 use serde::Deserialize;
 use std::{
@@ -124,7 +126,7 @@ struct App {
     status: Status,
     scroll: i32,
     usage: [quota::Meter; 2],
-    poweroff_requested: bool,
+    power_request: Option<Power>,
     quit: bool,
     reopen: bool,
     movie: Option<PathBuf>,
@@ -178,7 +180,7 @@ impl App {
             status: Status::default(),
             scroll: 0,
             usage: Default::default(),
-            poweroff_requested: false,
+            power_request: None,
             quit: false,
             reopen: false,
             movie: None,
@@ -298,8 +300,8 @@ impl App {
         if msg.is_empty() {
             return Ok(());
         }
-        if msg == "!shutdown" {
-            self.poweroff_requested = true;
+        if let Some(request) = Power::parse(msg) {
+            self.power_request = Some(request);
             return Ok(());
         }
         if !command::prose(msg) {
@@ -737,7 +739,10 @@ impl App {
                 "return" => {
                     let text = self.input.take();
                     let answer = text.trim();
-                    if matches!(answer, "취소" | "건너뛰기" | "나중에") {
+                    if let Some(request) = Power::parse(answer) {
+                        self.mode = Mode::Chat;
+                        self.power_request = Some(request);
+                    } else if matches!(answer, "취소" | "건너뛰기" | "나중에") {
                         self.mode = Mode::Chat;
                     } else if matches!(answer, "다시" | "다시 찾아줘" | "다시 검색") {
                         self.scan()
@@ -969,15 +974,13 @@ fn main() -> Result<()> {
             }
             dirty = true
         }
-        if std::mem::take(&mut app.poweroff_requested) {
-            let success = Command::new("/usr/bin/systemctl")
-                .args(["--no-ask-password", "poweroff"])
-                .output()
-                .is_ok_and(|o| o.status.success());
-            app.note(if success {
-                "컴퓨터를 종료합니다."
-            } else {
-                "전원을 끌 수 없습니다. 다른 로그인 세션이나 전원 권한을 확인해 주세요."
+        if let Some(request) = app.power_request.take() {
+            let success = request.command().output().is_ok_and(|o| o.status.success());
+            app.note(match (request,success) {
+                (Power::Reboot,true) => "시스템을 재부팅합니다.",
+                (Power::Shutdown,true) => "컴퓨터를 종료합니다.",
+                (Power::Reboot,false) => "시스템이 재부팅 요청을 거절했습니다. 로그인 세션과 전원 관리 권한을 확인해 주세요.",
+                (Power::Shutdown,false) => "전원을 끌 수 없습니다. 다른 로그인 세션이나 전원 권한을 확인해 주세요."
             });
             dirty = true;
         }

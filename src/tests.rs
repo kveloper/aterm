@@ -252,7 +252,15 @@ fn display_and_document() -> Result<()> {
         2
     );
     app.submit("!shutdown later".into(), &d)?;
-    assert!(!app.poweroff_requested);
+    assert!(app.power_request.is_none());
+    assert!(command::decode(r#"{"type":"reboot"}"#).is_none());
+    app.submit("재부팅해 줘".into(), &d)?;
+    assert_eq!(app.power_request.take(), Some(Power::Reboot));
+    app.mode = Mode::Networks(vec![]);
+    app.input.insert("!reboot");
+    app.event(key("return"), &d)?;
+    assert_eq!(app.power_request.take(), Some(Power::Reboot));
+    assert!(matches!(app.mode, Mode::Chat));
     for (phrase, agent) in [
         ("챗지피티로 이동해 줘", Agent::ChatGpt),
         ("클로드 코드로 전환해 줘", Agent::ClaudeCode),
@@ -262,6 +270,10 @@ fn display_and_document() -> Result<()> {
         app.submit(phrase.into(), &d)?;
         assert_eq!(app.agent, Some(agent));
         assert!(app.model_label().contains(agent.name()));
+        app.submit("가상머신 재부팅해줘".into(), &d)?;
+        assert_eq!(app.power_request.take(), Some(Power::Reboot));
+        assert!(matches!(app.mode, Mode::Chat));
+        assert!(app.db.history(agent)?.is_empty());
     }
     app.submit("소넷으로 바꿔줘".into(), &d)?;
     assert_eq!(app.model_label(), "Claude · sonnet");
@@ -271,7 +283,7 @@ fn display_and_document() -> Result<()> {
     assert_eq!(app.model, "sonnet");
     app.draw(&d);
     app.submit("!shutdown".into(), &d)?;
-    assert!(app.poweroff_requested);
+    assert_eq!(app.power_request.take(), Some(Power::Shutdown));
     drop(app);
     drop(d);
     let dark = Display::open(Path::new("Pretendard-Medium.otf"), 10, false)?;

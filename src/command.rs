@@ -113,6 +113,7 @@ pub fn prose(text: &str) -> bool {
         "!help",
         "!quit",
         "!shutdown",
+        "!reboot",
         "!reload",
         "<think",
         "</think",
