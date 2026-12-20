@@ -4,20 +4,25 @@
 
 ## Debian에 설치
 
-Debian 13 이상, systemd, KMS/DRM을 지원하는 그래픽 장치와 모니터, 인터넷, sudo 권한이 있는 일반 계정이 필요합니다. 저장소의 `Pretendard-Medium.otf`를 함께 두세요. 설치 스크립트는 **다음 부팅부터 tty1에서 이 사용자로 암호 입력 없이 agentlab을 시작**합니다. 기기에 접근할 수 있는 사람은 해당 계정의 파일과 로그인된 서비스에 접근하고 명령을 실행할 수 있습니다. 전용 기기와 전용 계정을 권장합니다.
+Debian 13 이상에서 sudo 권한이 있는 일반 계정으로 아래 한 줄을 실행하세요. 저장소를 클론할 필요가 없습니다. Bash, curl, tar, 인터넷, systemd, KMS/DRM 그래픽 장치와 모니터가 필요합니다.
 
-저장소에서 일반 사용자로 실행하고 안내가 나오면 `agentlab`을 입력합니다.
+**다음 부팅부터 tty1에서 이 사용자로 암호 입력 없이 agentlab을 시작합니다.** 기기에 접근하는 사람은 이 계정의 파일과 로그인된 서비스를 사용할 수 있습니다. 전용 기기와 전용 계정을 권장합니다.
 
 ```bash
-bash install.sh
+curl -fsSL https://raw.githubusercontent.com/kveloper/aterm/main/install.sh | bash
 ```
 
-- 빌드 의존성을 설치하고 테스트와 릴리스 빌드를 수행합니다. 빠진 에이전트 CLI는 npm으로 사용자 홈의 `.local`에 설치합니다.
+안내가 나오면 `agentlab`을 입력하고 sudo 암호 요청에 응답합니다. 설치가 끝나면 재부팅하세요. 에이전트 계정 로그인은 첫 실행 때 진행합니다.
+
+- [설치 스크립트](install.sh)가 GitHub `main`의 소스와 폰트를 홈 디렉터리의 임시 폴더로 내려받습니다. 설치가 끝나거나 실패하면 해당 폴더를 정리합니다.
+- [Debian 설치 단계](scripts/install-debian.sh)에서 의존성을 설치하고 테스트와 릴리스 빌드를 수행합니다. 빠진 에이전트 CLI는 npm으로 사용자 홈의 `.local`에 설치합니다.
 - 실행 파일과 폰트를 `/usr/local`에 설치하고 기존 사용자 설정은 유지합니다. [서비스](systemd/agentlab.service.in)는 홈 디렉터리에서 실행되며 video, render, input, audio, netdev 그룹 권한을 사용합니다.
 - NetworkManager와 agentlab을 활성화하고 기본 부팅 대상을 `multi-user.target`으로 바꿉니다. 기존 대상은 `/var/lib/agentlab/default-target`에 보관합니다. 데스크톱 패키지는 유지되며 설치가 끝나도 자동 재부팅하지 않습니다.
 - 같은 스크립트로 재설치할 수 있습니다. 기존 패키지를 제거해야 하는 충돌이 있으면 APT가 중단합니다. Wi-Fi 장치는 NetworkManager가 관리해야 합니다.
 
-부팅 설정 없이 컴파일과 테스트만 하려면 아래 명령을 사용합니다. 빌드 패키지와 테스트용 MuPDF는 설치합니다.
+### 로컬 저장소에서 빌드
+
+이미 소스가 있는 경우 저장소에서 `bash install.sh`를 실행하면 로컬 파일로 설치합니다. 부팅 설정 없이 컴파일과 테스트만 하려면 아래 명령을 사용합니다. 빌드 패키지와 테스트용 MuPDF는 설치합니다.
 
 ```bash
 bash install.sh --build-only
@@ -31,10 +36,10 @@ SDL_VIDEO_DRIVER=kmsdrm ./target/release/agentlab
 
 ### 복구
 
-`!quit`으로 종료하고 Ctrl+Alt+F2에서 로그인하거나 다른 콘솔로 접속합니다. 저장소에서 아래 명령을 실행한 뒤 재부팅하면 이전 부팅 대상과 tty1 로그인으로 돌아갑니다. 설치한 패키지, NetworkManager, 실행 파일 및 사용자 기록은 그대로 둡니다.
+`!quit`으로 종료하고 Ctrl+Alt+F2에서 로그인하거나 다른 콘솔로 접속합니다. 설치 시 저장된 [복구 스크립트](scripts/restore.sh)를 실행한 뒤 재부팅하면 이전 부팅 대상과 tty1 로그인으로 돌아갑니다. 인터넷이나 저장소는 필요하지 않습니다. 설치한 패키지, NetworkManager, 실행 파일 및 사용자 기록은 그대로 둡니다.
 
 ```bash
-bash install.sh --restore
+bash /usr/local/share/agentlab/restore.sh
 ```
 
 시작 실패 원인은 `journalctl -b -u agentlab.service`에서 확인할 수 있습니다. 화면이 뜨지 않으면 다른 세션이 DRM 장치를 점유했는지, 카드 드라이버가 KMS를 지원하는지 확인하세요.
@@ -81,7 +86,8 @@ cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 SDL_VIDEO_DRIVER=dummy cargo test --locked -- --include-ignored
 cargo build --release --locked
-shellcheck install.sh
+shellcheck install.sh scripts/*.sh tests/*.sh
+bash tests/installer.sh
 ```
 
 가상 화면 테스트는 저장소 폰트와 `mutool`을 이용해 한글 편집, 승인 화면, 이미지 크기, 2페이지 문서 전환과 화면 재초기화를 검사합니다. 실제 Debian 기기에서는 재부팅 후 tty1 출력, tty2 복구, Wi-Fi 연결, 두 계정 로그인, 음량과 mpv의 DRM 반환을 별도로 확인하세요.
