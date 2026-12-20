@@ -2,6 +2,7 @@ use std::{
     collections::HashSet,
     fs,
     io::{self, Write},
+    path::Path,
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver},
     thread,
@@ -283,11 +284,69 @@ fn ram() -> Option<u64> {
     let total = kb("MemTotal:")?;
     Some(100 - total.min(kb("MemAvailable:")?) * 100 / total.max(1))
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+}
+
+fn battery(root: &Path) -> Option<Battery> {
+    let mut levels = Vec::new();
+    let mut charging = false;
+    for supply in fs::read_dir(root).ok()?.flatten() {
+        let path = supply.path();
+        let read = |key: &str| fs::read_to_string(path.join(key)).unwrap_or_default();
+        if read("type").trim() != "Battery"
+            || read("present").trim() == "0"
+            || read("scope").trim() == "Device"
+        {
+            continue;
+        }
+        let number = |key: &str| read(key).trim().parse::<u64>().ok();
+        let pair = |now, full| {
+            let full = number(full).filter(|&n| n > 0)?;
+            Some((number(now)?.min(full) as f64, full as f64))
+        };
+        let energy = pair("energy_now", "energy_full");
+        let percent = number("capacity")
+            .filter(|&n| n <= 100)
+            .map(|n| n as f64)
+            .or_else(|| {
+                energy
+                    .or_else(|| pair("charge_now", "charge_full"))
+                    .map(|(now, full)| 100.0 * now / full)
+            });
+        if let Some(level) = percent {
+            levels.push((level, energy));
+            charging |= read("status").trim() == "Charging";
+        }
+    }
+    if levels.is_empty() {
+        return None;
+    }
+    // Weight multiple packs by energy only when all report the same unit.
+    let percent = if levels.len() > 1 && levels.iter().all(|(_, e)| e.is_some()) {
+        let (now, full) = levels
+            .iter()
+            .filter_map(|(_, e)| *e)
+            .fold((0.0, 0.0), |(a, b), (c, d)| (a + c, b + d));
+        100.0 * now / full
+    } else {
+        levels.iter().map(|(level, _)| level).sum::<f64>() / levels.len() as f64
+    };
+    Some(Battery {
+        percent: percent.round() as u8,
+        charging,
+    })
+}
+
 #[derive(Default)]
 pub struct Status {
     pub time: String,
     pub network: Network,
     pub volume: String,
+    pub battery: Option<Battery>,
     pub ram: u64,
     pub cpu: u64,
 }
@@ -296,9 +355,11 @@ pub fn monitor() -> Receiver<Status> {
     thread::spawn(move || {
         let mut last = cpu();
         let mut net = Network::default();
+        let mut power = None;
         for i in 0.. {
             if i % 5 == 0 {
                 net = network();
+                power = battery(Path::new("/sys/class/power_supply"));
             }
             let now = cpu();
             let used = match (last, now) {
@@ -313,6 +374,7 @@ pub fn monitor() -> Receiver<Status> {
                 time: output("date", &["+%Y-%m-%d %H:%M"]).unwrap_or_default(),
                 network: net.clone(),
                 volume: volume(),
+                battery: power,
                 ram: ram().unwrap_or(0),
                 cpu: used,
             };
@@ -323,6 +385,61 @@ pub fn monitor() -> Receiver<Status> {
         }
     });
     rx
+}
+
+#[test]
+fn system_battery_only() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let pack = root.path().join("BAT0");
+    fs::create_dir(&pack)?;
+    assert_eq!(battery(root.path()), None);
+    fs::write(pack.join("type"), "Battery\n")?;
+    fs::write(pack.join("scope"), "Device\n")?;
+    fs::write(pack.join("capacity"), "78\n")?;
+    assert_eq!(battery(root.path()), None);
+    fs::write(pack.join("scope"), "System\n")?;
+    fs::write(pack.join("status"), "Charging\n")?;
+    assert_eq!(
+        battery(root.path()),
+        Some(Battery {
+            percent: 78,
+            charging: true
+        })
+    );
+    fs::write(pack.join("capacity"), "0\n")?;
+    fs::write(pack.join("status"), "Discharging\n")?;
+    assert_eq!(
+        battery(root.path()),
+        Some(Battery {
+            percent: 0,
+            charging: false
+        })
+    );
+    fs::write(pack.join("present"), "0\n")?;
+    assert_eq!(battery(root.path()), None);
+    Ok(())
+}
+
+#[test]
+fn battery_fallback_and_weighting() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    for (name, now, full) in [("battery-A", "10", "20"), ("battery-B", "80", "80")] {
+        let pack = root.path().join(name);
+        fs::create_dir(&pack)?;
+        fs::write(pack.join("type"), "Battery")?;
+        fs::write(pack.join("energy_now"), now)?;
+        fs::write(pack.join("energy_full"), full)?;
+    }
+    assert_eq!(battery(root.path()).unwrap().percent, 90);
+    let a = root.path().join("battery-A");
+    fs::write(root.path().join("battery-B/present"), "0")?;
+    fs::write(a.join("capacity"), "unknown")?;
+    fs::write(a.join("energy_full"), "0")?;
+    assert_eq!(battery(root.path()), None);
+    fs::write(a.join("charge_now"), "2")?;
+    fs::write(a.join("charge_full"), "3")?;
+    assert_eq!(battery(root.path()).unwrap().percent, 67);
+    Ok(())
 }
 
 #[test]

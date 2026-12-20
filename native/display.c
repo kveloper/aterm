@@ -105,6 +105,31 @@ SDL_Texture *ui_image(const char *file, int *w, int *h) {
     if (t) { *w = t->w; *h = t->h; }
     return t;
 }
+
+// The renderer owns these small textures until ui_close. A zero tint keeps the PNG colors.
+SDL_Texture *ui_icon(const void *bytes, size_t length, unsigned tint) {
+    SDL_IOStream *stream = SDL_IOFromConstMem(bytes, length);
+    if (!stream) return NULL;
+    SDL_Surface *source = IMG_Load_IO(stream, true);
+    if (!source) return NULL;
+    if (tint) {
+        SDL_Surface *mask = SDL_ConvertSurface(source, SDL_PIXELFORMAT_RGBA32);
+        SDL_DestroySurface(source);
+        if (!mask) return NULL;
+        for (int y=0; y<mask->h; y++) {
+            Uint8 *pixel = (Uint8 *)mask->pixels + y*mask->pitch;
+            for (int x=0; x<mask->w; x++,pixel+=4) {
+                pixel[0] = tint>>16;
+                pixel[1] = tint>>8;
+                pixel[2] = tint;
+            }
+        }
+        source = mask;
+    }
+    SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, source);
+    SDL_DestroySurface(source);
+    return texture;
+}
 void ui_blit(SDL_Texture *t, int x, int y, int w, int h) {
     SDL_RenderTexture(renderer,t,NULL,&(SDL_FRect){x,y,w,h});
 }

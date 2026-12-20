@@ -12,8 +12,21 @@ fn default_settings() {
 fn display_and_document() -> Result<()> {
     assert_eq!(std::env::var("SDL_VIDEO_DRIVER")?, "dummy");
     let root = tempfile::tempdir()?;
-    let d = Display::open(Path::new("Pretendard-Medium.otf"), 22, false)?;
+    let mut d = Display::open(Path::new("Pretendard-Medium.otf"), 22, false)?;
     let mut app = App::new(root.path())?;
+    app.status.time = "2026-12-20 19:45".into();
+    app.status.volume = "68%".into();
+    app.status.network.label = "이더넷 (enp3s0)".into();
+    app.status.battery = Some(system::Battery {
+        percent: 78,
+        charging: true,
+    });
+    let width = d.w;
+    d.w = 1280;
+    assert_eq!(app.status_bar(&d), d.h - d.line - 12);
+    d.w = 720;
+    assert_eq!(app.status_bar(&d), d.h - 2 * d.line - 12);
+    d.w = width;
     assert!(d.width("한글") > 20);
     let key = |s: &str| Event::Key(s.to_owned());
     app.outcome(Outcome::Connected, &d)?;
@@ -105,6 +118,8 @@ fn display_and_document() -> Result<()> {
     drop(d);
     let light = Display::open(Path::new("Pretendard-Medium.otf"), 18, true)?;
     assert!(light.bg > light.bar);
+    let app = App::new(root.path())?;
+    app.status_bar(&light);
     Ok(())
 }
 

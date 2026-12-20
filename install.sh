@@ -34,13 +34,14 @@ install_agentlab() {
     trap 'exit 143' TERM
     trap 'exit 129' HUP
 
-    echo "Downloading the agentlab source code and font from GitHub..."
+    echo "Downloading the agentlab source code, font and icons from GitHub..."
     curl -qfsSL --proto '=https' --proto-redir '=https' --retry 3 \
         -o "$work/source.tar.gz" https://codeload.github.com/kveloper/aterm/tar.gz/refs/heads/main
     mkdir "$work/source"
     tar -xzf "$work/source.tar.gz" -C "$work/source" --strip-components=1 --no-same-owner
     root="$work/source"
     for file in Cargo.toml Cargo.lock build.rs native/display.c src/main.rs config.toml \
+                icons/{volume,internet,openai,claude,ram,cpu,battery}.png \
                 Pretendard-Medium.otf systemd/agentlab.service.in scripts/install-debian.sh scripts/restore.sh; do
         if [[ ! -s $root/$file ]]; then
             echo "The downloaded archive is missing a required file: $file" >&2

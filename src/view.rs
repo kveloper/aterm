@@ -16,39 +16,111 @@ fn cursor(d: &Display, x: i32, y: i32, pre: &str) {
     }
 }
 
+struct BarItem<'a> {
+    icon: Option<&'a ui::Icon>,
+    value: String,
+    width: i32,
+    color: u32,
+}
+
 impl App {
-    fn status_bar(&self, d: &Display) -> i32 {
+    pub(crate) fn status_bar<'a>(&self, d: &'a Display) -> i32 {
         let s = &self.status;
-        let lang = if self.ime.korean { "한" } else { "EN" };
-        let net: String = s.network.label.chars().take(22).collect();
-        let fields = [
-            s.time.clone(),
-            format!("VOL {}", s.volume),
-            net,
-            format!("Codex {}", token_count(self.usage[0])),
-            format!("Claude {}", token_count(self.usage[1])),
-            format!("RAM {}%", s.ram),
-            format!("CPU {}%", s.cpu),
-            lang.into(),
-        ];
-        let mut lines = vec![String::new()];
-        for field in fields {
-            let line = lines.last_mut().unwrap();
-            let next = if line.is_empty() {
-                field.clone()
-            } else {
-                format!("{line}    {field}")
-            };
-            if d.width(&next) > d.w - 32 && !line.is_empty() {
-                lines.push(field)
-            } else {
-                *line = next
+        let icons = &d.icons;
+        let edge = (d.line / 2).max(8);
+        let available = d.w - 2 * edge;
+        let size = d.line * 3 / 4;
+        let inset = size + (d.line / 5).max(4);
+        let gap = (d.line * 2 / 3).max(10);
+        let item = |icon: Option<&'a ui::Icon>, value: String, color| {
+            let width = d.width(&value) + if icon.is_some() { inset } else { 0 };
+            BarItem {
+                icon,
+                value,
+                width,
+                color,
             }
+        };
+        let mut fields = vec![
+            item(None, s.time.clone(), d.fg),
+            item(Some(&icons.volume), s.volume.clone(), d.fg),
+            item(Some(&icons.internet), s.network.label.clone(), d.fg),
+            item(Some(&icons.openai), token_count(self.usage[0]), d.fg),
+            item(Some(&icons.claude), token_count(self.usage[1]), d.fg),
+            item(Some(&icons.ram), format!("{}%", s.ram), d.fg),
+            item(Some(&icons.cpu), format!("{}%", s.cpu), d.fg),
+        ];
+        if let Some(power) = s.battery {
+            let label = if power.charging {
+                format!("{}% 충전 중", power.percent)
+            } else {
+                format!("{}%", power.percent)
+            };
+            fields.push(item(
+                Some(&icons.battery),
+                label,
+                if power.charging { d.accent } else { d.fg },
+            ));
         }
-        let top = d.h - d.line * lines.len() as i32 - 12;
+        fields.push(item(
+            None,
+            if self.ime.korean { "한" } else { "EN" }.into(),
+            d.accent,
+        ));
+
+        // Shorten a long profile name before wrapping whole icon/value pairs.
+        let width = |row: &[BarItem]| {
+            row.iter().map(|f| f.width).sum::<i32>() + gap * (row.len() as i32 - 1)
+        };
+        let spare = available - width(&fields) + fields[2].width - inset;
+        let limit = if spare >= 4 * d.line {
+            spare
+        } else {
+            available / 2
+        };
+        let network = &mut fields[2];
+        if network.width - inset > limit {
+            let ellipsis = d.width("…");
+            while !network.value.is_empty() && d.width(&network.value) + ellipsis > limit {
+                network.value.pop();
+            }
+            network.value.push('…');
+            network.width = inset + d.width(&network.value);
+        }
+        let mut rows = Vec::new();
+        let mut rest = fields.as_slice();
+        while !rest.is_empty() {
+            let mut n = rest.len();
+            while n > 1 && width(&rest[..n]) > available {
+                n -= 1
+            }
+            if rest.len() == fields.len()
+                && n < rest.len()
+                && n >= 3
+                && width(&rest[3..]) <= available
+            {
+                n = 3;
+            }
+            rows.push(&rest[..n]);
+            rest = &rest[n..];
+        }
+        let top = d.h - d.line * rows.len() as i32 - 12;
         d.rect(0, top, d.w, d.h - top, d.bar);
-        for (i, s) in lines.iter().enumerate() {
-            d.text(16, top + 6 + i as i32 * d.line, s, d.fg);
+        for (i, row) in rows.iter().enumerate() {
+            let y = top + 6 + i as i32 * d.line;
+            let mut x = edge;
+            for (j, field) in row.iter().enumerate() {
+                if rows.len() == 1 && j == 3 {
+                    x = d.w - edge - width(&row[j..]);
+                }
+                let mut tx = x;
+                if let Some(icon) = field.icon {
+                    icon.draw(x, y + (d.line - size) / 2, size);
+                    tx += inset;
+                }
+                d.text(tx, y + d.line / 14, &field.value, field.color);
+                x += field.width + gap;
+            }
         }
         top
     }

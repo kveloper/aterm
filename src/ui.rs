@@ -12,6 +12,7 @@ extern "C" {
     fn ui_text(s: *const u8, len: i32, x: i32, y: i32, color: u32, draw: bool) -> i32;
     fn ui_present();
     fn ui_image(file: *const c_char, w: *mut i32, h: *mut i32) -> *mut c_void;
+    fn ui_icon(bytes: *const u8, length: usize, tint: u32) -> *mut c_void;
     fn ui_blit(texture: *mut c_void, x: i32, y: i32, w: i32, h: i32);
     fn SDL_DestroyTexture(t: *mut c_void);
     fn SDL_GetError() -> *const c_char;
@@ -79,6 +80,49 @@ pub enum Event {
     Text(String),
     Refresh,
 }
+
+// Textures are tied to the renderer and recreated with it after video playback.
+pub struct Icon(*mut c_void);
+impl Icon {
+    fn load(bytes: &[u8], tint: u32) -> Result<Self, String> {
+        let texture = unsafe { ui_icon(bytes.as_ptr(), bytes.len(), tint) };
+        if texture.is_null() {
+            return Err(unsafe { CStr::from_ptr(SDL_GetError()) }
+                .to_string_lossy()
+                .into());
+        }
+        Ok(Self(texture))
+    }
+    pub fn draw(&self, x: i32, y: i32, size: i32) {
+        unsafe { ui_blit(self.0, x, y, size, size) }
+    }
+}
+
+pub struct Icons {
+    pub volume: Icon,
+    pub internet: Icon,
+    pub openai: Icon,
+    pub claude: Icon,
+    pub ram: Icon,
+    pub cpu: Icon,
+    pub battery: Icon,
+}
+impl Icons {
+    fn load(tint: u32, light: bool) -> Result<Self, String> {
+        Ok(Self {
+            volume: Icon::load(include_bytes!("../icons/volume.png"), tint)?,
+            internet: Icon::load(include_bytes!("../icons/internet.png"), tint)?,
+            openai: Icon::load(
+                include_bytes!("../icons/openai.png"),
+                if light { 0 } else { 0xb895ff },
+            )?,
+            claude: Icon::load(include_bytes!("../icons/claude.png"), 0)?,
+            ram: Icon::load(include_bytes!("../icons/ram.png"), tint)?,
+            cpu: Icon::load(include_bytes!("../icons/cpu.png"), tint)?,
+            battery: Icon::load(include_bytes!("../icons/battery.png"), tint)?,
+        })
+    }
+}
 pub struct Display {
     pub w: i32,
     pub h: i32,
@@ -88,6 +132,7 @@ pub struct Display {
     pub bar: u32,
     pub accent: u32,
     pub muted: u32,
+    pub icons: Icons,
 }
 impl Display {
     pub fn open(path: &Path, size: i32, light: bool) -> Result<Self, String> {
@@ -103,6 +148,7 @@ impl Display {
         } else {
             (0x0e1417, 0xe8efeb, 0x213036, 0x7ce4bf, 0xa0b5bb)
         };
+        let icons = Icons::load(fg, light).inspect_err(|_| unsafe { ui_close() })?;
         Ok(Self {
             w,
             h,
@@ -112,6 +158,7 @@ impl Display {
             bar,
             accent,
             muted,
+            icons,
         })
     }
     pub fn event(&self, ms: i32) -> Option<Event> {

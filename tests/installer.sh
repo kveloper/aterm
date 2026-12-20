@@ -14,7 +14,7 @@ if LC_ALL=C grep -n '[^[:print:][:space:]]' install.sh scripts/install-debian.sh
     exit 1
 fi
 export LANG=C.UTF-8 LANGUAGE=ko LC_ALL=C.UTF-8
-cp -r Cargo.toml Cargo.lock build.rs native src config.toml Pretendard-Medium.otf systemd scripts "$sandbox/aterm-main/"
+cp -r Cargo.toml Cargo.lock build.rs native src config.toml Pretendard-Medium.otf icons systemd scripts "$sandbox/aterm-main/"
 cd "$sandbox"
 cat >bin/curl <<'SH'
 #!/usr/bin/env bash
