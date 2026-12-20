@@ -1,0 +1,27 @@
+[Unit]
+Description=agentlab KMS console on tty1
+After=systemd-user-sessions.service NetworkManager.service getty-pre.target
+Before=getty@tty1.service
+
+[Service]
+User=@USER@
+PAMName=login
+WorkingDirectory=~
+SupplementaryGroups=video render input audio netdev
+Environment=SDL_VIDEO_DRIVER=kmsdrm
+Environment=LANG=C.UTF-8
+Environment=TERM=linux
+Environment=PATH=@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin
+ExecStart=/usr/local/bin/agentlab
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+Restart=on-failure
+RestartSec=4
+
+[Install]
+WantedBy=multi-user.target
