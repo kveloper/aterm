@@ -1,4 +1,6 @@
-# agentlab
+# aterm
+
+agentlab용 터미널 환경
 
 [개발 명세서 0호](statement_0.md)를 구현한 Debian 콘솔용 터미널입니다. Rust가 대화, 명령, 편집, PTY와 상태를 관리합니다. [화면 모듈](native/display.c)은 SDL3 KMSDRM, SDL Renderer, FreeType, HarfBuzz와 SDL3_image를 사용합니다. 한글 두벌식 입력은 libhangul이 처리합니다.
 
