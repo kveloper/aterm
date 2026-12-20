@@ -1,7 +1,10 @@
 use std::{
     fs::File,
     io::{self, Read, Write},
-    os::{fd::FromRawFd, unix::process::CommandExt},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::process::CommandExt,
+    },
     process::{Child, Command, ExitStatus},
     ptr,
 };
@@ -56,6 +59,15 @@ impl Pty {
     }
     pub fn send(&mut self, s: &str) -> io::Result<()> {
         self.master.write_all(s.as_bytes())
+    }
+    pub fn echo_disabled(&self) -> io::Result<bool> {
+        let mut attrs = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // On Linux the PTY master exposes the slave's terminal settings.
+        if unsafe { libc::tcgetattr(self.master.as_raw_fd(), attrs.as_mut_ptr()) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // tcgetattr initialized attrs on success.
+        Ok(unsafe { attrs.assume_init() }.c_lflag & libc::ECHO == 0)
     }
     fn drain(&mut self) -> io::Result<()> {
         let mut b = [0; 8192];

@@ -89,6 +89,7 @@ struct App {
     mode: Mode,
     history: VecDeque<Entry>,
     ime: Ime,
+    suspended_ime: Option<Ime>,
     input: Text,
     status: Status,
     scroll: i32,
@@ -128,6 +129,7 @@ impl App {
             mode: Mode::Chat,
             history: VecDeque::new(),
             ime: Ime::new(),
+            suspended_ime: None,
             input: Text::default(),
             status: Status::default(),
             scroll: 0,
@@ -229,7 +231,29 @@ impl App {
         }
         Ok(())
     }
+    // Use the PTY's echo flag, not prompt text, so localized prompts work too.
+    fn sync_terminal_input(&mut self) -> Result<bool> {
+        let hidden = match &self.mode {
+            Mode::Terminal(p, ..) => p.echo_disabled()?,
+            _ => false,
+        };
+        if hidden == self.suspended_ime.is_some() {
+            return Ok(false);
+        }
+        if hidden {
+            // Never carry an unfinished syllable into a hidden prompt.
+            self.ime.flush();
+            self.suspended_ime = Some(std::mem::replace(&mut self.ime, Ime::new()));
+        } else if let Some(previous) = self.suspended_ime.take() {
+            self.ime = previous;
+        }
+        Ok(true)
+    }
     fn tick(&mut self, d: &Display) -> Result<bool> {
+        let updated = self.poll(d)?;
+        Ok(self.sync_terminal_input()? || updated)
+    }
+    fn poll(&mut self, d: &Display) -> Result<bool> {
         if let Ok(e) = self.errors.try_recv() {
             self.note(e);
             return Ok(true);
@@ -263,9 +287,15 @@ impl App {
                         self.note(format!("로그인 실패 · {status}\n{output}"))
                     }
                 } else {
-                    self.line("PTY", format!("{output}\n{status}"));
-                    if report && !output.is_empty() {
-                        self.mode = Mode::Report(output);
+                    let result = if status.success() {
+                        "명령 종료"
+                    } else {
+                        "명령 실패"
+                    };
+                    let transcript = format!("{output}\n{result} ({status})");
+                    self.line("PTY", transcript.clone());
+                    if report {
+                        self.mode = Mode::Report(transcript);
                     }
                 }
                 Ok(true)
@@ -365,6 +395,8 @@ impl App {
         Ok(())
     }
     fn event(&mut self, event: Event, d: &Display) -> Result<()> {
+        // The child may have changed echo while SDL was waiting for input.
+        self.sync_terminal_input()?;
         let key = match event {
             Event::Refresh => return Ok(()),
             Event::Text(mut s) => {
@@ -409,7 +441,11 @@ impl App {
         ) || k.starts_with("ctrl+")
         {
             let flush = self.ime.flush();
-            self.insert(&flush)?;
+            let discard = matches!(self.mode, Mode::Terminal(..))
+                && matches!(k, "ctrl+c" | "ctrl+u" | "escape" | "quit");
+            if !discard {
+                self.insert(&flush)?;
+            }
         }
         if matches!(k, "shift+space" | "hangul") {
             self.ime.korean = !self.ime.korean;
@@ -534,6 +570,7 @@ impl App {
                     "tab" => "\t",
                     "ctrl+c" => "\x03",
                     "ctrl+d" => "\x04",
+                    "ctrl+u" => "\x15",
                     "left" => "\x1b[D",
                     "right" => "\x1b[C",
                     "up" => "\x1b[A",

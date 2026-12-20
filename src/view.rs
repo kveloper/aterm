@@ -219,7 +219,12 @@ impl App {
                     }
                     Mode::Terminal(p, ..) => {
                         extra = p.display();
-                        "PTY    Ctrl+C 중단    Esc 닫기".into()
+                        if self.suspended_ime.is_some() {
+                            let lang = if self.ime.korean { "한" } else { "EN" };
+                            format!("PTY    입력 숨김 [{lang}]    Shift+Space 한/영    Ctrl+U 줄 지우기    Esc 닫기")
+                        } else {
+                            "PTY    Ctrl+C 중단    Esc 닫기".into()
+                        }
                     }
                     _ => unreachable!(),
                 };
