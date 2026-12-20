@@ -20,7 +20,7 @@ impl App {
     fn status_bar(&self, d: &Display) -> i32 {
         let s = &self.status;
         let lang = if self.ime.korean { "한" } else { "EN" };
-        let net: String = s.network.chars().take(22).collect();
+        let net: String = s.network.label.chars().take(22).collect();
         let fields = [
             s.time.clone(),
             format!("VOL {}", s.volume),
@@ -52,28 +52,6 @@ impl App {
         }
         top
     }
-    fn menu(
-        &self,
-        d: &Display,
-        top: i32,
-        title: &str,
-        list: &[String],
-        selected: usize,
-        help: &str,
-    ) {
-        let cap = ((top / d.line) - 6).max(1) as usize;
-        let start = (selected + 1).saturating_sub(cap);
-        let left = (d.w / 8).min(120);
-        d.text(left, d.line, title, d.accent);
-        for (i, item) in list.iter().enumerate().skip(start).take(cap) {
-            let y = (3 + (i - start) as i32) * d.line;
-            if i == selected {
-                d.rect(left - 12, y - 2, d.w - 2 * left + 24, d.line, d.bar)
-            }
-            d.text(left, y, item, if i == selected { d.accent } else { d.fg });
-        }
-        d.text(left, top - d.line * 2, help, d.muted);
-    }
     fn edit_view(&self, d: &Display, top: i32, e: &Editor) {
         let state = if e.dirty.is_some() {
             "수정 중"
@@ -82,12 +60,14 @@ impl App {
         };
         d.rect(0, 0, d.w, d.line + 8, d.bar);
         d.text(16, 4, &format!("{state}    {}", e.path.display()), d.accent);
-        let help = if let Some(err) = &e.error {
-            format!("저장 실패 · Ctrl+Q 저장 없이 닫기    {err}")
-        } else {
-            "Ctrl+O 저장    Ctrl+K 잘라내기    Ctrl+U 붙여넣기    Esc 닫기    자동 저장".into()
-        };
-        d.text(16, top - d.line - 6, &help, d.muted);
+        if e.error.is_some() {
+            d.text(
+                16,
+                top - d.line - 6,
+                "저장하지 못했습니다. 변경을 버리려면 Ctrl+Q를 누르세요.",
+                d.muted,
+            );
+        }
         let t = &e.text;
         let pre = self.ime.preedit();
         let mut body = t.value.clone();
@@ -166,6 +146,35 @@ impl App {
             self.scroll = (self.scroll - y).max(0)
         }
     }
+    pub(crate) fn prompt(&self) -> (String, String) {
+        let input = String::from("나  ›  ");
+        match &self.mode{
+            Mode::Chat=>(String::new(),input),
+            Mode::Password(ssid)=>(format!("{ssid}의 비밀번호를 입력해 주세요."),"비밀번호  ›  ".into()),
+            Mode::Waiting(label,_)=>(String::new(),label.to_string()),
+            Mode::Networks(list)=>{
+                let mut choices=list.iter().enumerate().map(|(i,w)|format!("{}. {}",i+1,w.ssid)).collect::<Vec<_>>().join("\n");
+                choices.push_str("\n어느 와이파이에 연결할까요? 이름이나 번호를 알려 주세요.");
+                (choices,input)
+            }
+            Mode::Confirm{summary,command}=>{
+                let admin=if command.split(|c:char| !c.is_ascii_alphanumeric()).any(|w| matches!(w,"sudo"|"su"|"pkexec")){
+                    "\n관리자 권한을 요청하는 작업입니다."
+                }else{""};
+                (format!("{summary}{admin}\n이 작업을 진행할까요?"),input)
+            }
+            Mode::Report(_)=>("실행 결과 전체를 에이전트에게 보내 설명을 받을까요? 개인 정보가 포함될 수 있습니다.".into(),input),
+            Mode::Terminal(p,login,_)=>{
+                let extra=login.map(|a|a.login_prompt(&p.display())).unwrap_or_default();
+                let footer=if self.suspended_ime.is_some(){
+                    let lang=if self.ime.korean{"한"}else{"EN"};
+                    format!("입력 내용이 화면에 표시되지 않습니다. [{lang}]")
+                }else if login.is_some(){"로그인 중입니다.".into()}else{"요청하신 작업을 진행하고 있습니다.".into()};
+                (extra,footer)
+            }
+            _=>unreachable!()
+        }
+    }
     pub fn draw(&mut self, d: &Display) {
         d.rect(0, 0, d.w, d.h, d.bg);
         if let Mode::View(img, _) = &self.mode {
@@ -177,60 +186,19 @@ impl App {
         let top = self.status_bar(d);
         match &self.mode {
             Mode::Edit(e) => self.edit_view(d, top, e),
-            Mode::Choose(i) => self.menu(
-                d,
-                top,
-                "로그인할 에이전트를 선택하세요",
-                &["Codex".into(), "Claude Code".into()],
-                *i,
-                "↑ ↓ 선택    Enter 로그인    Esc 건너뛰기",
-            ),
-            Mode::Networks(n, i) => {
-                let items = n
-                    .iter()
-                    .map(|w| format!("{}    {}", w.ssid, if w.secure { "잠금" } else { "공개" }))
-                    .collect::<Vec<_>>();
-                self.menu(
-                    d,
-                    top,
-                    if items.is_empty() {
-                        "검색된 Wi-Fi가 없습니다"
-                    } else {
-                        "Wi-Fi 연결"
-                    },
-                    &items,
-                    *i,
-                    "↑ ↓ 또는 W/S 선택    Enter 연결    R 다시 검색    Esc 건너뛰기",
-                )
-            }
             Mode::View(..) => unreachable!(),
             _ => {
-                let mut extra = String::new();
-                let footer = match &self.mode {
-                    Mode::Chat => format!("{}  ›  ", self.agent.map_or("agentlab", Agent::name)),
-                    Mode::Password(ssid) => format!("{ssid} 비밀번호  ›  "),
-                    Mode::Waiting(label, _) => format!("{label} …    Esc 돌아가기"),
-                    Mode::Confirm(cmd) => {
-                        extra = cmd.clone();
-                        "위 명령을 실행할까요?    Ctrl+Y 실행    Esc 거절".into()
-                    }
-                    Mode::Report(_) => {
-                        "실행 결과를 에이전트에게 보낼까요?    Ctrl+Y 전송    Esc 건너뛰기".into()
-                    }
-                    Mode::Terminal(p, ..) => {
-                        extra = p.display();
-                        if self.suspended_ime.is_some() {
-                            let lang = if self.ime.korean { "한" } else { "EN" };
-                            format!("PTY    입력 숨김 [{lang}]    Shift+Space 한/영    Ctrl+U 줄 지우기    Esc 닫기")
-                        } else {
-                            "PTY    Ctrl+C 중단    Esc 닫기".into()
-                        }
-                    }
-                    _ => unreachable!(),
-                };
+                let (extra, footer) = self.prompt();
                 let y = top - d.line - 12;
                 let mut bottom = y - 8;
-                if matches!(self.mode, Mode::Chat | Mode::Password(_)) {
+                if matches!(
+                    self.mode,
+                    Mode::Chat
+                        | Mode::Networks(_)
+                        | Mode::Password(_)
+                        | Mode::Confirm { .. }
+                        | Mode::Report(_)
+                ) {
                     let masked = matches!(self.mode, Mode::Password(_));
                     let pre = self.ime.preedit();
                     let t = &self.input;

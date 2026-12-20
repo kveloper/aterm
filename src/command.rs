@@ -1,87 +1,267 @@
 use crate::agent::Agent;
+use serde::Deserialize;
 use std::path::PathBuf;
-#[derive(Debug, PartialEq)]
+
+// Only the provider adapter decodes this private protocol. Chat input is never decoded.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    Edit(PathBuf),
-    Image(PathBuf, bool),
-    Movie(PathBuf),
-    Present(PathBuf),
-    Run(String),
-    Login(Agent),
-    Switch(Agent),
-    Volume(bool),
+    Answer {
+        text: String,
+    },
+    Edit {
+        path: PathBuf,
+    },
+    Image {
+        path: PathBuf,
+        #[serde(default)]
+        fullscreen: bool,
+    },
+    Movie {
+        path: PathBuf,
+    },
+    Present {
+        path: PathBuf,
+    },
+    Run {
+        summary: String,
+        command: String,
+    },
+    Login {
+        agent: Agent,
+    },
+    Switch {
+        agent: Agent,
+    },
+    Volume {
+        up: bool,
+    },
     Wifi,
-    Help,
     Reload,
+    #[serde(skip)]
     Quit,
 }
 
-pub fn parse(line: &str) -> Result<Action, String> {
-    use Action::*;
-    let (name, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
-    let rest = rest.trim();
-    if name == "!image" && rest == "-fullscreen" {
-        return Err("파일 경로가 필요합니다".into());
-    }
-    let mut full = false;
-    let path = if name == "!image" && rest.starts_with("-fullscreen ") {
-        full = true;
-        rest["-fullscreen ".len()..].trim()
-    } else {
-        rest
-    };
-    let file = || {
-        let p = path.strip_prefix('-').unwrap_or(path).trim();
-        let p = p
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .unwrap_or(p);
-        if p.is_empty() {
-            return Err("파일 경로가 필요합니다".to_owned());
+pub fn decode(raw: &str) -> Option<Action> {
+    let action: Action = serde_json::from_str(raw).ok()?;
+    match &action {
+        Action::Answer { text } if !prose(text) => None,
+        Action::Run { summary, command }
+            if !prose(summary)
+                || summary.chars().count() > 200
+                || summary.contains(command.trim())
+                || command.trim().is_empty()
+                || command.chars().any(char::is_control) =>
+        {
+            None
         }
-        Ok(if let Some(s) = p.strip_prefix("~/") {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(s)
-        } else {
-            PathBuf::from(p)
-        })
-    };
-    if line.trim().chars().any(char::is_control) {
-        return Err("한 줄씩 입력하세요".into());
+        Action::Edit { path }
+        | Action::Image { path, .. }
+        | Action::Movie { path }
+        | Action::Present { path }
+            if path.as_os_str().is_empty() =>
+        {
+            None
+        }
+        _ => Some(action),
     }
-    Ok(match name {
-        "!image" => Image(file()?, full),
-        "!edit" => Edit(file()?),
-        "!pt" => Present(file()?),
-        "!movie" => Movie(file()?),
-        "!run" if !rest.is_empty() => Run(rest.to_owned()),
-        _ if !rest.is_empty() => return Err("잘못된 인수입니다".into()),
-        "!login-openai" => Login(Agent::Codex),
-        "!login-anthropic" => Login(Agent::Claude),
-        "!switch-openai" => Switch(Agent::Codex),
-        "!switch-anthropic" => Switch(Agent::Claude),
-        "!volume-up" => Volume(true),
-        "!volume-down" => Volume(false),
-        "!wifi" => Wifi,
-        "!help" => Help,
-        "!reload" => Reload,
-        "!quit" => Quit,
-        _ => return Err("알 수 없는 명령 · !help".into()),
+}
+
+// A second guard for accidental protocol fragments in answers and older chat rows.
+pub fn prose(text: &str) -> bool {
+    let s = text.trim().to_lowercase();
+    if s.is_empty()
+        || s.starts_with(['!', '{', '['])
+        || s.chars().any(|c| c.is_control() && c != '\n')
+    {
+        return false;
+    }
+    let markers = [
+        "!run",
+        "!edit",
+        "!movie",
+        "!image",
+        "!pt",
+        "!login-",
+        "!switch-",
+        "!volume-",
+        "!wifi",
+        "!help",
+        "!quit",
+        "!reload",
+        "<think",
+        "</think",
+        "<analysis",
+        "<reasoning",
+        "<tool",
+        "~~~",
+        "`",
+        "명령 실행 결과",
+        "exit status:",
+        "[sudo]",
+        "/bin/",
+        "sudo ",
+        "bash -",
+        "curl ",
+        "apt-get ",
+        "systemctl ",
+        "\"command\"",
+        "\"action\"",
+        "\"type\":",
+        "analysis:",
+        "reasoning:",
+        "thought:",
+        "thinking:",
+        "thought process:",
+        "chain of thought",
+        "내부 추론:",
+        "추론 과정:",
+        "생각 과정:",
+    ];
+    if markers.iter().any(|m| s.contains(m)) {
+        return false;
+    }
+    !s.lines().any(|line| {
+        let l = line.trim_start_matches([' ', '-', '*', '>']);
+        matches!(
+            l.trim(),
+            "ls" | "pwd" | "whoami" | "reboot" | "shutdown" | "uname" | "id"
+        ) || [
+            "$ ",
+            "# ",
+            "!",
+            "ls ",
+            "cd ",
+            "rm ",
+            "cp ",
+            "mv ",
+            "cat ",
+            "git ",
+            "python ",
+            "python3 ",
+            "sh ",
+            "bash ",
+            "echo ",
+            "nmcli ",
+            "apt ",
+            "uname ",
+            "wget ",
+            "mkdir ",
+            "chmod ",
+            "touch ",
+            "find /",
+            "grep ",
+            "docker ",
+            "npm ",
+            "cargo ",
+            "journalctl ",
+            "ip addr",
+            "ip route",
+            "codex exec",
+            "claude -",
+            "command:",
+            "tool:",
+        ]
+        .iter()
+        .any(|p| l.starts_with(p))
     })
 }
+
+pub fn resolve(path: PathBuf) -> PathBuf {
+    match path.strip_prefix("~") {
+        Ok(p) => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(p),
+        Err(_) => path,
+    }
+}
+
+// Keep login and recovery available without an authenticated agent or internet.
+pub fn local(message: &str) -> Option<Action> {
+    let m = message
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .to_lowercase()
+        .replace(' ', "");
+    match m.as_str() {
+        "와이파이"
+        | "와이파이연결"
+        | "와이파이연결해줘"
+        | "와이파이찾아줘"
+        | "와이파이다시찾아줘"
+        | "wifi"
+        | "wi-fi" => Some(Action::Wifi),
+        "종료"
+        | "종료해줘"
+        | "앱종료"
+        | "앱종료해줘"
+        | "터미널종료해줘"
+        | "agentlab종료"
+        | "quit" => Some(Action::Quit),
+        "설정다시읽어줘" | "설정다시불러와줘" => Some(Action::Reload),
+        _ => {
+            let (agent, tail) = [
+                ("코덱스", Agent::Codex),
+                ("codex", Agent::Codex),
+                ("클로드코드", Agent::Claude),
+                ("클로드", Agent::Claude),
+                ("claudecode", Agent::Claude),
+                ("claude", Agent::Claude),
+            ]
+            .into_iter()
+            .find_map(|(name, a)| m.strip_prefix(name).map(|t| (a, t)))?;
+            let tail = tail.trim_start_matches(['에', '로']);
+            match tail {
+                "" | "로그인" | "로그인해줘" | "login" => Some(Action::Login { agent }),
+                "바꿔줘" | "전환" | "전환해줘" | "변경해줘" => {
+                    Some(Action::Switch { agent })
+                }
+                _ => None,
+            }
+        }
+    }
+}
+
+pub fn consent(message: &str) -> Option<bool> {
+    match message
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .replace(' ', "")
+        .to_lowercase()
+        .as_str()
+    {
+        "네" | "예" | "응" | "그래" | "좋아" | "승인" | "진행해줘" | "해줘" | "실행해줘"
+        | "보내줘" | "yes" => Some(true),
+        "아니요" | "아니오" | "아니" | "취소" | "취소해줘" | "하지마" | "보내지마" | "no" => {
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
 #[test]
-fn parse_commands() {
+fn internal_data_is_not_chat() {
+    for s in [
+        "!run whoami",
+        "whoami",
+        "실행합니다.\n!image -file",
+        "<think>test</think>",
+        "sudo apt update",
+        "명령 실행 결과 (데이터):\nsecret",
+        "$ ls",
+        "분석\n\u{60}git status\u{60}",
+    ] {
+        assert!(!prose(s));
+        assert!(local(s).is_none());
+    }
+    assert!(prose("알겠습니다! 필요한 파일을 찾았어요."));
+    assert!(decode(r#"{"type":"answer","text":"안녕","reasoning":"test"}"#).is_none());
+    assert!(decode(r#"{"type":"run","summary":"파일을 찾습니다","command":"ls -l"}"#).is_some());
+    assert!(decode(r#"{"type":"run","summary":"sudo reboot","command":"sudo reboot"}"#).is_none());
+    assert_eq!(consent("네, 잠깐만"), None);
+    assert_eq!(consent("보내지 마"), Some(false));
     assert_eq!(
-        parse("!image -fullscreen -/a b.png").unwrap(),
-        Action::Image("/a b.png".into(), true)
-    );
-    assert_eq!(
-        parse("!edit -\"한 글.txt\"").unwrap(),
-        Action::Edit("한 글.txt".into())
-    );
-    assert!(parse("!edit -").is_err());
-    assert!(parse("!run whoami\nid").is_err());
-    assert_eq!(
-        parse("!login-anthropic").unwrap(),
-        Action::Login(Agent::Claude)
+        local("클로드로 전환해 줘"),
+        Some(Action::Switch {
+            agent: Agent::Claude
+        })
     );
 }

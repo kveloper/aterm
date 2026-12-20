@@ -17,15 +17,51 @@ fn display_and_document() -> Result<()> {
     assert!(d.width("한글") > 20);
     let key = |s: &str| Event::Key(s.to_owned());
     app.outcome(Outcome::Connected, &d)?;
-    assert!(matches!(app.mode, Mode::Choose(0)));
+    assert!(matches!(app.mode, Mode::Chat));
     app.draw(&d);
     app.event(key("escape"), &d)?;
-    app.act(Action::Run("exit 77".into()), &d, true)?;
-    assert!(matches!(app.mode, Mode::Confirm(_)));
+    app.submit("!run exit 77".into(), &d)?;
+    assert!(matches!(app.mode, Mode::Chat));
+    app.submit("!help".into(), &d)?;
+    assert!(app
+        .history
+        .iter()
+        .all(|entry| matches!(entry,Entry::Line(_,s) if !s.contains('!'))));
+    app.outcome(
+        Outcome::Networks(vec![Wifi {
+            ssid: "Home".into(),
+            secure: true,
+        }]),
+        &d,
+    )?;
+    app.input.insert("Home에 연결해 줘");
+    app.event(key("return"), &d)?;
+    assert!(matches!(app.mode, Mode::Password(_)));
+    app.mode = Mode::Chat;
+    app.outcome(
+        Outcome::Answer(
+            Agent::Codex,
+            Reply {
+                action: Action::Run {
+                    summary: "파일을 정리합니다.".into(),
+                    command: "sudo exit 77".into(),
+                },
+                tokens: 10,
+            },
+        ),
+        &d,
+    )?;
+    assert!(matches!(app.mode, Mode::Confirm { .. }));
+    let (prompt, _) = app.prompt();
+    assert!(prompt.contains("관리자 권한"));
+    assert!(!prompt.contains("exit 77"));
+    assert!(app.db.history(Agent::Codex)?.is_empty());
     app.draw(&d);
-    app.event(key("escape"), &d)?;
+    app.input.insert("아니요");
+    app.event(key("return"), &d)?;
+    assert!(matches!(app.mode, Mode::Chat));
     let file = root.path().join("한 글.txt");
-    app.act(Action::Edit(file.clone()), &d, false)?;
+    app.act(Action::Edit { path: file.clone() }, &d)?;
     app.event(key("shift+space"), &d)?;
     app.event(Event::Text("gksrmf".into()), &d)?;
     app.draw(&d);
@@ -49,7 +85,13 @@ fn display_and_document() -> Result<()> {
     let png = doc.render(1, d.w, d.h)?;
     let image = Image::load(&png)?;
     assert!(image.size(d.w, d.h / 3, false).1 <= d.h / 3);
-    app.act(Action::Image(png, false), &d, false)?;
+    app.act(
+        Action::Image {
+            path: png,
+            fullscreen: false,
+        },
+        &d,
+    )?;
     app.draw(&d);
     app.mode = Mode::View(image, Some((doc, 1)));
     app.event(key("right"), &d)?;
@@ -92,6 +134,7 @@ fn hidden_pty_input(app: &mut App, d: &Display) -> Result<()> {
     };
     wait_for(app, false)?;
     assert!(!app.ime.korean);
+    assert!(!app.prompt().0.contains("Ready"));
     app.draw(d);
     app.event(Event::Text("discard".into()), d)?;
     app.event(Event::Key("ctrl+u".into()), d)?;
@@ -101,17 +144,37 @@ fn hidden_pty_input(app: &mut App, d: &Display) -> Result<()> {
     app.event(Event::Key("return".into()), d)?;
     wait_for(app, true)?;
     let Some(Entry::Line(_, output)) = app.history.back() else {
-        panic!("missing PTY output")
+        panic!("no task status")
     };
-    assert!(output.contains("Success"), "English input was altered");
-    assert!(!output.contains("abc"));
-    assert!(!output.contains("discard"));
+    assert_eq!(output, "작업이 끝났습니다.");
     assert!(app.ime.korean);
-    app.shell("exit 1", true, d)?;
+    app.act(
+        Action::Run {
+            summary: "작업을 확인합니다.".into(),
+            command: "echo private; exit 1".into(),
+        },
+        d,
+    )?;
+    app.input.insert("네");
+    app.event(Event::Key("return".into()), d)?;
     for _ in 0..200 {
         app.tick(d)?;
         if let Mode::Report(result) = &app.mode {
-            assert!(result.contains("명령 실패"));
+            assert!(result.contains("private"));
+            assert!(!app.prompt().0.contains("private"));
+            assert!(app.history.iter().all(|e| match e {
+                Entry::Line(_, line) => ![
+                    "private",
+                    "!run",
+                    "exit status",
+                    "Success",
+                    "abc",
+                    "discard"
+                ]
+                .iter()
+                .any(|s| line.contains(s)),
+                _ => true,
+            }));
             assert!(result.contains("exit status: 1"));
             return Ok(());
         }

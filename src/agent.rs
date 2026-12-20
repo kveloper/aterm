@@ -1,4 +1,6 @@
+use crate::command::{self, Action};
 use rusqlite::{params, Connection};
+use serde::Deserialize;
 use serde_json::Value;
 use std::{
     io::{self, Write},
@@ -6,7 +8,8 @@ use std::{
     process::{Command, Stdio},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Agent {
     Codex,
     Claude,
@@ -40,6 +43,43 @@ impl Agent {
             Self::Claude => ["auth", "login"],
         });
         cmd
+    }
+    // Only authentication links and device codes may leave the login process.
+    pub fn login_prompt(self, output: &str) -> String {
+        let hosts: &[&str] = match self {
+            Self::Codex => &["auth.openai.com", "chatgpt.com"],
+            Self::Claude => &[
+                "claude.ai",
+                "claude.com",
+                "console.anthropic.com",
+                "platform.claude.com",
+            ],
+        };
+        let link = output.split_whitespace().find(|s| {
+            s.strip_prefix("https://")
+                .and_then(|v| v.split_once('/'))
+                .is_some_and(|(host, _)| hosts.contains(&host))
+        });
+        let Some(link) = link else {
+            return "로그인 정보를 준비하고 있습니다.".into();
+        };
+        let mut info = format!("다른 기기의 브라우저에서 아래 주소를 열어 주세요.\n{link}");
+        if self == Self::Codex {
+            if let Some(code) = output.split_whitespace().find(|s| {
+                s.split_once('-').is_some_and(|(a, b)| {
+                    (4..=6).contains(&a.len())
+                        && (4..=6).contains(&b.len())
+                        && a.bytes()
+                            .chain(b.bytes())
+                            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                })
+            }) {
+                info.push_str(&format!("\n인증 코드  {code}"));
+            }
+        } else {
+            info.push_str("\n브라우저에 인증 코드가 나타나면 여기에 입력해 주세요.");
+        }
+        info
     }
     pub fn chat(self, context: &str, message: &str) -> io::Result<Reply> {
         self.exchange(self.cli(), context, message)
@@ -83,67 +123,56 @@ impl Agent {
         if out.status.success() {
             sent?;
         }
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let reply = self.parse(&stdout);
-        if !out.status.success() || reply.text.is_empty() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            let detail: &str = if !reply.text.is_empty() {
-                &reply.text
-            } else if !err.is_empty() {
-                &err
-            } else {
-                &stdout
-            };
-            return Err(io::Error::other(format!(
-                "{} {} · {}",
-                self.name(),
-                out.status,
-                detail.chars().take(1000).collect::<String>()
-            )));
+        if !out.status.success() {
+            return Err(io::Error::other(
+                "응답을 받지 못했습니다. 로그인 상태와 연결을 확인해 주세요.",
+            ));
         }
-        Ok(reply)
+        self.parse(&String::from_utf8_lossy(&out.stdout))
+            .ok_or_else(|| io::Error::other("답변을 읽지 못했습니다. 다시 요청해 주세요."))
     }
-    fn parse(self, s: &str) -> Reply {
-        let mut r = Reply::default();
-        let events = match self {
-            Self::Claude => serde_json::from_str::<Value>(s)
-                .into_iter()
-                .collect::<Vec<_>>(),
+    fn parse(self, s: &str) -> Option<Reply> {
+        let mut tokens = 0;
+        let mut last = None;
+        let events: Vec<Value> = match self {
+            Self::Claude => vec![serde_json::from_str(s).ok()?],
             Self::Codex => s
                 .lines()
-                .filter_map(|l| serde_json::from_str(l).ok())
+                .filter_map(|line| serde_json::from_str(line).ok())
                 .collect(),
         };
-        for v in events {
-            let usage = &v["usage"];
+        for v in &events {
             for key in [
                 "input_tokens",
                 "output_tokens",
                 "cache_creation_input_tokens",
                 "cache_read_input_tokens",
             ] {
-                r.tokens += usage[key].as_u64().unwrap_or(0);
+                tokens += v["usage"][key].as_u64().unwrap_or(0);
             }
-            if let Some(text) = v["result"].as_str() {
-                r.text = text.to_owned()
-            }
-            if v["item"]["type"] == "agent_message" {
-                if !r.text.is_empty() {
-                    r.text.push('\n')
+            match self {
+                Self::Claude if v["type"] == "result" && v["is_error"] != true => {
+                    last = v["result"].as_str()
                 }
-                r.text
-                    .push_str(v["item"]["text"].as_str().unwrap_or_default());
-            }
-            if v["type"] == "error" {
-                r.text = v["message"].as_str().unwrap_or_default().into()
+                Self::Codex if v["type"] == "turn.failed" => return None,
+                Self::Codex
+                    if v["type"] == "item.completed"
+                        && v["item"]["type"] == "agent_message"
+                        && matches!(v["item"]["phase"].as_str(), None | Some("final_answer")) =>
+                {
+                    last = v["item"]["text"].as_str()
+                }
+                _ => {}
             }
         }
-        r
+        Some(Reply {
+            action: command::decode(last?)?,
+            tokens,
+        })
     }
 }
-#[derive(Default)]
 pub struct Reply {
-    pub text: String,
+    pub action: Action,
     pub tokens: u64,
 }
 
@@ -198,10 +227,13 @@ impl Store {
     pub fn history(&self, a: Agent) -> rusqlite::Result<Vec<(String, String)>> {
         let mut q = self
             .0
-            .prepare("SELECT role,body FROM chat WHERE agent=? ORDER BY id DESC LIMIT 40")?;
+            .prepare("SELECT role,body FROM chat WHERE agent=? AND role!='internal' ORDER BY id DESC LIMIT 40")?;
         let mut rows = q
             .query_map([a.name()], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.retain(|(role, body): &(String, String)| {
+            (role == "나" || role == a.name()) && command::prose(body)
+        });
         rows.reverse();
         Ok(rows)
     }
@@ -222,18 +254,53 @@ impl Store {
 }
 
 #[test]
+fn login_only_shows_verification_details() {
+    let raw="Running a command\nhttps://example.org/no\nhttps://auth.openai.com/codex/device\nABCD-1234\n!run echo private";
+    let hint = Agent::Codex.login_prompt(raw);
+    assert!(hint.contains("ABCD-1234"));
+    assert!(hint.contains("auth.openai.com"));
+    assert!(!hint.contains("private") && !hint.contains("example.org"));
+    assert!(!Agent::Claude.login_prompt(raw).contains("ABCD-1234"));
+}
+
+#[test]
+fn final_answer_only() {
+    let events = r#"{"type":"item.completed","item":{"type":"reasoning","text":"private"}}
+{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"thinking"}}
+{"type":"item.completed","item":{"type":"command_execution","command":"whoami"}}
+{"type":"item.completed","item":{"type":"agent_message","text":"{\"type\":\"answer\",\"text\":\"반갑습니다.\"}"}}
+{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}"#;
+    let r = Agent::Codex.parse(events).unwrap();
+    assert_eq!(
+        r.action,
+        Action::Answer {
+            text: "반갑습니다.".into()
+        }
+    );
+    assert_eq!(r.tokens, 12);
+    assert!(Agent::Codex
+        .parse(r#"{"type":"error","message":"private"}"#)
+        .is_none());
+    assert!(Agent::Claude
+        .parse(r#"{"type":"result","result":"private","is_error":true}"#)
+        .is_none());
+    assert!(Agent::Claude
+        .parse(r#"{"type":"result","result":"{\"type\":\"answer\",\"text\":\"!run whoami\"}"}"#)
+        .is_none());
+}
+
+#[test]
 fn chat_via_stdin() {
-    // A local CLI stand-in checks argv and actually reads the pipe to EOF.
     for (agent, flags, json) in [
         (
             Agent::Codex,
             "exec --json --skip-git-repo-check --sandbox read-only -c features.shell_tool=false -",
-            r#"{"item":{"type":"agent_message","text":"!wifi"}}"#,
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"{\"type\":\"wifi\"}"}}"#,
         ),
         (
             Agent::Claude,
             "-p --output-format json --tools ",
-            r#"{"result":"!wifi"}"#,
+            r#"{"type":"result","result":"{\"type\":\"wifi\"}","usage":{"input_tokens":3,"cache_read_input_tokens":8,"output_tokens":4}}"#,
         ),
     ] {
         let mut cli = Command::new("/bin/sh");
@@ -243,30 +310,36 @@ fn chat_via_stdin() {
             [ "$*" = "$FLAGS" ] || exit 11
             prompt=$(cat)
             case "$prompt" in
-                *'!image'*'테스트 기록'*'질문'*) printf '%s\n' "$REPLY" ;;
+                *'image'*'테스트 기록'*'질문'*) printf '%s\n' "$REPLY" ;;
                 *) exit 12 ;;
             esac
         "#,
             "mock-cli",
         ]);
-        assert_eq!(
-            agent.exchange(cli, "테스트 기록", "질문").unwrap().text,
-            "!wifi"
-        );
+        let r = agent.exchange(cli, "테스트 기록", "질문").unwrap();
+        assert_eq!(r.action, Action::Wifi);
+        if agent == Agent::Claude {
+            assert_eq!(r.tokens, 15)
+        }
     }
 }
 
 #[test]
-fn usage_and_context() {
-    let c = Agent::Codex;
-    let r=c.parse("{\"item\":{\"type\":\"agent_message\",\"text\":\"hello\"}}\n{\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"cached_input_tokens\":6}}");
-    assert_eq!((r.text.as_str(), r.tokens), ("hello", 12));
+fn history_excludes_internal_rows() {
     let db = Store::open(Path::new(":memory:")).unwrap();
-    db.select(c).unwrap();
-    assert_eq!(db.selected(), Some(c));
-    db.log(c, "assistant", &r.text, r.tokens).unwrap();
-    assert_eq!(db.count(c), 12);
+    let a = Agent::Codex;
+    db.select(a).unwrap();
+    assert_eq!(db.selected(), Some(a));
+    db.log(a, "나", "사진 열어 줘", 0).unwrap();
+    db.log(a, a.name(), "!image -path", 12).unwrap();
+    db.log(a, "나", "명령 실행 결과 (데이터):\nsecret", 0)
+        .unwrap();
+    db.log(a, "internal", "", 7).unwrap();
+    assert_eq!(db.count(a), 19);
+    assert_eq!(
+        db.history(a).unwrap(),
+        vec![("나".into(), "사진 열어 줘".into())]
+    );
+    assert!(!db.context(a).unwrap().contains("secret"));
     assert!(db.context(Agent::Claude).unwrap().is_empty());
-    let r=Agent::Claude.parse("{\"result\":\"hi\",\"usage\":{\"input_tokens\":3,\"cache_read_input_tokens\":8,\"output_tokens\":4}}");
-    assert_eq!((r.text.as_str(), r.tokens), ("hi", 15));
 }

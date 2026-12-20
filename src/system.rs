@@ -2,7 +2,6 @@ use std::{
     collections::HashSet,
     fs,
     io::{self, Write},
-    net::{SocketAddr, TcpStream},
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver},
     thread,
@@ -19,31 +18,130 @@ fn output(cmd: &str, args: &[&str]) -> Option<String> {
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
 }
-pub fn online() -> bool {
-    match output("nmcli", &["networking", "connectivity"]).as_deref() {
-        Some("full") => true,
-        Some("none" | "portal") => false,
-        _ => [[1, 1, 1, 1], [8, 8, 8, 8]].iter().any(|ip| {
-            TcpStream::connect_timeout(&SocketAddr::from((*ip, 443)), Duration::from_secs(2))
-                .is_ok()
-        }),
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Network {
+    pub label: String,
+    pub connected: bool,
+}
+
+// Default routes also cover interfaces managed by ifupdown or systemd-networkd.
+// Skip loopback, reject routes and disconnected links, then prefer the lowest metric.
+fn routes(v4: &str, v6: &str) -> Vec<(u64, String)> {
+    let v4 = v4.lines().filter_map(|row| {
+        let f: Vec<_> = row.split_whitespace().collect();
+        let flags = u32::from_str_radix(f.get(3)?, 16).ok()?;
+        if f.get(1)? != &"00000000" || f.get(7)? != &"00000000" || flags & 0x201 != 1 {
+            return None;
+        }
+        Some((f[6].parse().ok()?, f[0].to_owned()))
+    });
+    let v6 = v6.lines().filter_map(|row| {
+        let f: Vec<_> = row.split_whitespace().collect();
+        let flags = u32::from_str_radix(f.get(8)?, 16).ok()?;
+        if f[0] != "00000000000000000000000000000000" || f[1] != "00" || flags & 0x201 != 1 {
+            return None;
+        }
+        Some((u64::from_str_radix(f[5], 16).ok()?, f.get(9)?.to_string()))
+    });
+    let mut all: Vec<_> = v4.chain(v6).filter(|(_, dev)| dev != "lo").collect();
+    all.sort_by_key(|(metric, _)| *metric);
+    all
+}
+
+fn connection(active: &str, defaults: &[(u64, String)], links: &[String], portal: bool) -> Network {
+    let profiles: Vec<_> = active
+        .lines()
+        .filter_map(|s| {
+            let mut parts = s.splitn(3, ':');
+            let (dev, kind, name) = (parts.next()?, parts.next()?, parts.next()?);
+            if dev.is_empty() || dev == "lo" || kind == "loopback" {
+                return None;
+            }
+            Some((dev, kind, name))
+        })
+        .collect();
+    if let Some((_, dev)) = defaults.iter().find(|(_, dev)| links.contains(dev)) {
+        let profile = profiles.iter().find(|(iface, _, _)| iface == dev);
+        let label = match profile {
+            Some((_, _, name)) if !name.is_empty() && *name != "--" => name.to_string(),
+            _ if dev.starts_with("wl") => format!("Wi-Fi ({dev})"),
+            _ if dev.starts_with("en") || dev.starts_with("eth") => format!("이더넷 ({dev})"),
+            _ => format!("네트워크 ({dev})"),
+        };
+        return Network {
+            label,
+            connected: !portal,
+        };
+    }
+    // A plugged-in cable without a gateway is a local link, not internet access.
+    let label = if let Some((_, _, name)) = profiles.iter().find(|(dev, kind, _)| {
+        links.iter().any(|link| link == dev)
+            && matches!(
+                *kind,
+                "ethernet" | "802-3-ethernet" | "wifi" | "802-11-wireless"
+            )
+    }) {
+        format!("{name} · 로컬")
+    } else if let Some(dev) = links
+        .iter()
+        .find(|dev| dev.starts_with("en") || dev.starts_with("eth"))
+    {
+        format!("이더넷 ({dev}) · 로컬")
+    } else {
+        "오프라인".to_owned()
+    };
+    Network {
+        label,
+        connected: false,
     }
 }
 
-pub fn connectivity() -> Receiver<bool> {
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut last = None;
-        loop {
-            let current = online();
-            if last != Some(current) && tx.send(current).is_err() {
-                break;
-            }
-            last = Some(current);
-            thread::sleep(Duration::from_secs(15));
-        }
-    });
-    rx
+fn network() -> Network {
+    let active = output(
+        "nmcli",
+        &[
+            "-t",
+            "--escape",
+            "no",
+            "-f",
+            "DEVICE,TYPE,NAME",
+            "connection",
+            "show",
+            "--active",
+        ],
+    )
+    .unwrap_or_default();
+    let connectivity = output("nmcli", &["networking", "connectivity"]);
+    let v4 = fs::read_to_string("/proc/net/route").unwrap_or_default();
+    let v6 = fs::read_to_string("/proc/net/ipv6_route").unwrap_or_default();
+    let links = fs::read_dir("/sys/class/net")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let dev = entry.file_name().into_string().ok()?;
+            let state = fs::read_to_string(entry.path().join("operstate")).ok()?;
+            let carrier = fs::read_to_string(entry.path().join("carrier")).unwrap_or_default();
+            (dev != "lo" && matches!(state.trim(), "up" | "unknown") && carrier.trim() != "0")
+                .then_some(dev)
+        })
+        .collect::<Vec<_>>();
+    let mut net = connection(
+        &active,
+        &routes(&v4, &v6),
+        &links,
+        connectivity.as_deref() == Some("portal"),
+    );
+    if !net.connected && connectivity.as_deref() == Some("full") {
+        net.connected = true;
+        net.label = if net.label == "오프라인" {
+            "네트워크 연결됨".to_owned()
+        } else {
+            net.label.trim_end_matches(" · 로컬").to_owned()
+        };
+    }
+    net
 }
 
 #[derive(Debug, PartialEq)]
@@ -101,7 +199,7 @@ pub fn connect(ssid: &str, password: String) -> Result<(), String> {
         }
     }
     drop(password);
-    if child.wait().map_err(|e| e.to_string())?.success() && online() {
+    if child.wait().map_err(|e| e.to_string())?.success() && network().connected {
         Ok(())
     } else {
         Err("연결 실패 · 비밀번호 또는 인터넷 상태를 확인하세요".into())
@@ -188,7 +286,7 @@ fn ram() -> Option<u64> {
 #[derive(Default)]
 pub struct Status {
     pub time: String,
-    pub network: String,
+    pub network: Network,
     pub volume: String,
     pub ram: u64,
     pub cpu: u64,
@@ -197,29 +295,10 @@ pub fn monitor() -> Receiver<Status> {
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut last = cpu();
-        let mut net = String::new();
+        let mut net = Network::default();
         for i in 0.. {
             if i % 5 == 0 {
-                net = output(
-                    "nmcli",
-                    &[
-                        "-t",
-                        "--escape",
-                        "no",
-                        "-f",
-                        "TYPE,NAME",
-                        "connection",
-                        "show",
-                        "--active",
-                    ],
-                )
-                .and_then(|s| {
-                    s.lines().find_map(|l| {
-                        let (kind, name) = l.split_once(':')?;
-                        (kind != "loopback" && kind != "bridge").then(|| name.to_owned())
-                    })
-                })
-                .unwrap_or_else(|| "오프라인".into());
+                net = network();
             }
             let now = cpu();
             let used = match (last, now) {
@@ -254,5 +333,34 @@ fn ssid_and_security() {
             .map(|w| (w.ssid, w.secure))
             .collect::<Vec<_>>(),
         vec![("lab:5G".into(), true), ("public".into(), false)]
+    );
+}
+
+#[test]
+fn ethernet_without_network_manager() {
+    let route = routes(
+        "enp1s0 00000000 0100A8C0 0003 0 0 100 00000000\nlo 00000000 0 0001 0 0 0 00000000",
+        "",
+    );
+    let links = ["enp1s0".to_string()];
+    let n = connection("lo:loopback:lo", &route, &links, false);
+    assert_eq!(n.label, "이더넷 (enp1s0)");
+    assert!(n.connected);
+    assert!(!connection("", &route, &[], false).connected);
+    assert!(!connection("", &[], &links, false).connected);
+    assert!(!connection("", &route, &links, true).connected);
+}
+#[test]
+fn primary_route_and_ipv6() {
+    let v6 = "00000000000000000000000000000000 00 0 00 0 0000000a 0 0 00000003 eth0";
+    let all = routes("wlan0 00000000 0 0003 0 0 600 00000000", v6);
+    let active = "wlan0:wifi:Office\neth0:802-3-ethernet:Lab:LAN";
+    assert_eq!(
+        connection(active, &all, &["wlan0".into(), "eth0".into()], false).label,
+        "Lab:LAN"
+    );
+    assert_eq!(
+        connection(active, &all, &["wlan0".into()], false).label,
+        "Office"
     );
 }
