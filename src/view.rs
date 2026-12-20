@@ -41,6 +41,9 @@ impl App {
             item(Some(&icons.ram), format!("{}%", s.ram), d.fg),
             item(Some(&icons.cpu), format!("{}%", s.cpu), d.fg),
         ];
+        if self.agent.is_some() {
+            fields.insert(3, item(None, self.model_label(), d.accent));
+        }
         if let Some(power) = s.battery {
             let label = if power.charging {
                 format!("{}% 충전 중", power.percent)
@@ -171,7 +174,8 @@ impl App {
         }
         for entry in self.history.iter().rev() {
             match entry {
-                Entry::Picture(img) => {
+                Entry::Picture(_, None) => continue,
+                Entry::Picture(_, Some(img)) => {
                     let (w, h) = img.size(d.w - 40, (bottom / 3).max(1), false);
                     y -= h + 8;
                     if y < bottom {
@@ -211,31 +215,47 @@ impl App {
     }
     pub(crate) fn prompt(&self) -> (String, String) {
         let input = String::from("나  ›  ");
-        match &self.mode{
-            Mode::Chat=>(String::new(),input),
-            Mode::Password(ssid)=>(format!("{ssid}의 비밀번호를 입력해 주세요."),"비밀번호  ›  ".into()),
-            Mode::Waiting(label,_)=>(String::new(),label.to_string()),
-            Mode::Networks(list)=>{
-                let mut choices=list.iter().enumerate().map(|(i,w)|format!("{}. {}",i+1,w.ssid)).collect::<Vec<_>>().join("\n");
+        match &self.mode {
+            Mode::Chat => (String::new(), input),
+            Mode::Password(ssid) => (
+                format!("{ssid}의 비밀번호를 입력해 주세요."),
+                "비밀번호  ›  ".into(),
+            ),
+            Mode::Waiting(label, _) => (String::new(), label.to_string()),
+            Mode::Networks(list) => {
+                let mut choices = list
+                    .iter()
+                    .enumerate()
+                    .map(|(i, w)| format!("{}. {}", i + 1, w.ssid))
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 choices.push_str("\n어느 와이파이에 연결할까요? 이름이나 번호를 알려 주세요.");
-                (choices,input)
+                (choices, input)
             }
-            Mode::Confirm{summary,action}=>{
-                let admin=if matches!(action, Action::Run{command,..} if command.split(|c:char| !c.is_ascii_alphanumeric()).any(|w| matches!(w,"sudo"|"su"|"pkexec"))){
+            Mode::Confirm { summary, action } => {
+                let admin = if matches!(action, Action::Run{command,..} if command.split(|c:char| !c.is_ascii_alphanumeric()).any(|w| matches!(w,"sudo"|"su"|"pkexec")))
+                {
                     "\n관리자 권한을 요청하는 작업입니다."
-                }else{""};
-                (format!("{summary}{admin}\n이 작업을 진행할까요?"),input)
+                } else {
+                    ""
+                };
+                (format!("{summary}{admin}\n이 작업을 진행할까요?"), input)
             }
-            Mode::Report(_)=>("실행 결과 전체를 에이전트에게 보내 설명을 받을까요? 개인 정보가 포함될 수 있습니다.".into(),input),
-            Mode::Terminal(p,login,_)=>{
-                let extra=login.map(|a|a.login_prompt(&p.display())).unwrap_or_default();
-                let footer=if self.suspended_ime.is_some(){
-                    let lang=if self.ime.korean{"한"}else{"EN"};
+            Mode::Terminal(p, login, _) => {
+                let extra = login
+                    .map(|a| a.login_prompt(&p.display()))
+                    .unwrap_or_default();
+                let footer = if self.suspended_ime.is_some() {
+                    let lang = if self.ime.korean { "한" } else { "EN" };
                     format!("입력 내용이 화면에 표시되지 않습니다. [{lang}]")
-                }else if login.is_some(){"로그인 중입니다.".into()}else{"요청하신 작업을 진행하고 있습니다.".into()};
-                (extra,footer)
+                } else if login.is_some() {
+                    "로그인 중입니다.".into()
+                } else {
+                    "요청하신 작업을 진행하고 있습니다.".into()
+                };
+                (extra, footer)
             }
-            _=>unreachable!()
+            _ => unreachable!(),
         }
     }
     pub fn draw(&mut self, d: &Display) {
@@ -256,11 +276,7 @@ impl App {
                 let mut bottom = y - 8;
                 if matches!(
                     self.mode,
-                    Mode::Chat
-                        | Mode::Networks(_)
-                        | Mode::Password(_)
-                        | Mode::Confirm { .. }
-                        | Mode::Report(_)
+                    Mode::Chat | Mode::Networks(_) | Mode::Password(_) | Mode::Confirm { .. }
                 ) {
                     let masked = matches!(self.mode, Mode::Password(_));
                     let pre = self.ime.preedit();

@@ -30,6 +30,9 @@ pub enum Action {
     Login {
         agent: Agent,
     },
+    Model {
+        model: String,
+    },
     Switch {
         agent: Agent,
     },
@@ -49,9 +52,19 @@ pub enum Action {
 }
 
 pub fn decode(raw: &str) -> Option<Action> {
+    let raw = raw.trim();
+    let raw = raw
+        .strip_prefix("```json")
+        .and_then(|s| s.strip_suffix("```"))
+        .unwrap_or(raw);
     let action: Action = serde_json::from_str(raw).ok()?;
     match &action {
         Action::Answer { text } if !prose(text) => None,
+        Action::Model { model }
+            if model != "default" && crate::models::provider(model).is_none() =>
+        {
+            None
+        }
         Action::Appearance { theme, font_size }
             if !appearance_valid(theme.as_deref(), *font_size) =>
         {
@@ -242,6 +255,9 @@ fn appearance(m: &str) -> Option<Action> {
 
 // Keep login and recovery available without an authenticated agent or internet.
 pub fn local(message: &str) -> Option<Action> {
+    if let Some(action) = crate::pictures::local(message) {
+        return Some(action);
+    }
     let m = message
         .trim()
         .trim_end_matches(['.', '!', '?'])
@@ -249,6 +265,9 @@ pub fn local(message: &str) -> Option<Action> {
         .replace(' ', "");
     if let Some(change) = appearance(&m) {
         return Some(change);
+    }
+    if let Some(action) = crate::models::local(&m) {
+        return Some(action);
     }
     match m.as_str() {
         "와이파이"
@@ -270,17 +289,23 @@ pub fn local(message: &str) -> Option<Action> {
             let (agent, tail) = [
                 ("코덱스", Agent::Codex),
                 ("codex", Agent::Codex),
-                ("클로드코드", Agent::Claude),
+                ("클로드코드", Agent::ClaudeCode),
                 ("클로드", Agent::Claude),
-                ("claudecode", Agent::Claude),
+                ("챗지피티", Agent::ChatGpt),
+                ("챗gpt", Agent::ChatGpt),
+                ("chatgpt", Agent::ChatGpt),
+                ("claudecode", Agent::ClaudeCode),
                 ("claude", Agent::Claude),
             ]
             .into_iter()
             .find_map(|(name, a)| m.strip_prefix(name).map(|t| (a, t)))?;
-            let tail = tail.trim_start_matches(['에', '로']);
+            let tail = tail
+                .trim_start_matches("으로")
+                .trim_start_matches(['에', '로']);
             match tail {
                 "" | "로그인" | "로그인해줘" | "login" => Some(Action::Login { agent }),
-                "바꿔줘" | "전환" | "전환해줘" | "변경해줘" => {
+                "바꿔줘" | "전환" | "전환해줘" | "변경해줘" | "이동" | "이동해줘" | "변경"
+                | "바꿔" | "전환해주세요" | "바꿔주세요" | "해줘" => {
                     Some(Action::Switch { agent })
                 }
                 _ => None,

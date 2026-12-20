@@ -1,4 +1,3 @@
-use crate::Report;
 use std::{
     fs,
     os::unix::fs::MetadataExt,
@@ -6,7 +5,7 @@ use std::{
     process::Command,
 };
 
-fn protected(path: &Path) -> bool {
+pub fn protected(path: &Path) -> bool {
     path.components().any(|c| {
         let name = c.as_os_str().to_string_lossy().to_lowercase();
         matches!(
@@ -34,12 +33,20 @@ fn protected(path: &Path) -> bool {
 }
 
 pub fn sensitive_file(path: &Path) -> bool {
-    if protected(path) {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let restricted = |p: &Path| {
+        protected(
+            home.as_deref()
+                .and_then(|h| p.strip_prefix(h).ok())
+                .unwrap_or(p),
+        )
+    };
+    if restricted(path) {
         return true;
     }
     match path.canonicalize() {
         Ok(real) => {
-            protected(&real) || fs::metadata(real).is_ok_and(|m| m.is_file() && m.nlink() > 1)
+            restricted(&real) || fs::metadata(real).is_ok_and(|m| m.is_file() && m.nlink() > 1)
         }
         Err(_) => {
             path.is_symlink()
@@ -47,18 +54,13 @@ pub fn sensitive_file(path: &Path) -> bool {
                     .ancestors()
                     .skip(1)
                     .find_map(|p| p.canonicalize().ok())
-                    .is_some_and(|p| protected(&p))
+                    .is_some_and(|p| restricted(&p))
         }
     }
 }
 
-pub struct Routine {
-    pub cmd: Command,
-    pub report: Report,
-}
-
 // Run a single known program directly. Never pass auto-approved input to a shell.
-pub fn plan(line: &str, home: &Path) -> Option<Routine> {
+pub fn plan(line: &str, home: &Path) -> Option<Command> {
     if line.contains([
         ';', '|', '&', '>', '<', '$', '\x60', '*', '?', '[', ']', '\n', '\r',
     ]) {
@@ -77,21 +79,19 @@ pub fn plan(line: &str, home: &Path) -> Option<Routine> {
         .unwrap_or(program);
     let mut cmd = Command::new(format!("/usr/bin/{program}"));
     cmd.current_dir(home);
-    let (flags, min, max, report) = match program {
-        "pwd" | "whoami" | "id" | "date" | "uptime" | "nproc" | "arch" | "hostname" => {
-            ("", 0, 0, Report::Automatic)
-        }
-        "uname" => ("asnrvmpio", 0, 0, Report::Automatic),
-        "free" => ("hmgkt", 0, 0, Report::Automatic),
-        "df" => ("hHTi", 0, 1, Report::Automatic),
-        "ls" => ("lhtrS1dF", 0, 1, Report::Automatic),
-        "du" => ("sh", 1, 1, Report::Automatic),
-        "stat" => ("", 1, 1, Report::Automatic),
-        "wc" => ("clwm", 1, 1, Report::Automatic),
-        "cat" | "head" | "tail" => ("", 1, 1, Report::Ask),
-        "mkdir" => ("p", 1, 1, Report::None),
-        "touch" => ("", 1, 1, Report::None),
-        "cp" | "mv" => ("n", 2, 2, Report::None),
+    let (flags, min, max) = match program {
+        "pwd" | "whoami" | "id" | "date" | "uptime" | "nproc" | "arch" | "hostname" => ("", 0, 0),
+        "uname" => ("asnrvmpio", 0, 0),
+        "free" => ("hmgkt", 0, 0),
+        "df" => ("hHTi", 0, 1),
+        "ls" => ("laAhtrS1dF", 0, 1),
+        "du" => ("sh", 1, 1),
+        "stat" => ("", 1, 1),
+        "wc" => ("clwm", 1, 1),
+        "cat" | "head" | "tail" => ("", 1, 1),
+        "mkdir" => ("p", 1, 1),
+        "touch" => ("", 1, 1),
+        "cp" | "mv" => ("n", 2, 2),
         _ => return None,
     };
     let mut paths: Vec<PathBuf> = vec![];
@@ -127,14 +127,15 @@ pub fn plan(line: &str, home: &Path) -> Option<Routine> {
         }
         let relative = path.strip_prefix(home).ok()?;
         if protected(relative)
-            || relative.components().any(|c| {
-                !matches!(c, Component::Normal(_) | Component::CurDir)
-                    || c.as_os_str().as_encoded_bytes().starts_with(b".")
+            || relative.components().any(|c| match c {
+                Component::CurDir => false,
+                Component::Normal(name) => name.as_encoded_bytes().starts_with(b"."),
+                _ => true,
             })
         {
             return None;
         }
-        if !matches!(report, Report::Automatic) && relative.file_name().is_none() {
+        if !matches!(program, "ls" | "stat" | "df" | "du") && relative.file_name().is_none() {
             return None;
         }
         for p in path.ancestors().take_while(|p| *p != home) {
@@ -161,7 +162,7 @@ pub fn plan(line: &str, home: &Path) -> Option<Routine> {
     if !paths.is_empty() {
         cmd.arg("--").args(paths);
     }
-    Some(Routine { cmd, report })
+    Some(cmd)
 }
 
 #[test]
@@ -169,28 +170,28 @@ fn ordinary_operations_are_scoped() {
     let home = tempfile::tempdir().unwrap();
     let run = |line| plan(line, home.path());
     let mut job = run("sudo mkdir -p '내 문서'").unwrap();
-    assert_eq!(job.cmd.get_program(), "/usr/bin/mkdir");
-    assert!(job.cmd.status().unwrap().success());
+    assert_eq!(job.get_program(), "/usr/bin/mkdir");
+    assert!(job.status().unwrap().success());
     assert!(run("touch '내 문서/메모'")
         .unwrap()
-        .cmd
         .status()
         .unwrap()
         .success());
     assert!(run("cp '내 문서/메모' copy")
         .unwrap()
-        .cmd
         .status()
         .unwrap()
         .success());
-    assert!(matches!(run("head copy").unwrap().report, Report::Ask));
-    assert!(run("mkdir new").unwrap().cmd.status().unwrap().success());
-    assert!(run("cp copy new/").unwrap().cmd.status().unwrap().success());
+    assert!(run("head copy").is_some());
+    assert!(run("cat ./copy").is_some());
+    assert!(run("ls -la").is_some());
+    assert!(run("mkdir new").unwrap().status().unwrap().success());
+    assert!(run("cp copy new/").unwrap().status().unwrap().success());
     assert!(home.path().join("new/copy").is_file());
     assert!(run("mv copy '내 문서/메모'").is_none());
     std::os::unix::fs::symlink("/etc", home.path().join("link")).unwrap();
     for line in ["ls -lh ~", "df -h /", "free -h", "date", "uname -a"] {
-        assert!(matches!(run(line).unwrap().report, Report::Automatic));
+        assert!(run(line).is_some());
     }
     for line in [
         "touch link/file",
@@ -208,7 +209,7 @@ fn ordinary_operations_are_scoped() {
         "rm foo",
         "touch .bashrc",
         "ls ./aterm",
-        "ls -la",
+        "ls -la ~/.config",
         "cp a /tmp/b",
     ] {
         assert!(run(line).is_none(), "{line}");

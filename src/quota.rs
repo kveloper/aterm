@@ -13,7 +13,8 @@ pub struct Meter {
     pub remaining: Option<u8>,
     notified: bool,
     refresh: Instant,
-    pending: Option<Receiver<Option<u8>>>,
+    pub default_model: Option<String>,
+    pending: Option<Receiver<(Option<u8>, Option<String>)>>,
 }
 impl Default for Meter {
     fn default() -> Self {
@@ -21,6 +22,7 @@ impl Default for Meter {
             remaining: None,
             notified: false,
             refresh: Instant::now(),
+            default_model: None,
             pending: None,
         }
     }
@@ -49,7 +51,12 @@ impl Meter {
     pub fn poll(&mut self, agent: Agent) -> Option<Option<u8>> {
         if let Some(rx) = &self.pending {
             let result = match rx.try_recv() {
-                Ok(r) => r,
+                Ok((remaining, model)) => {
+                    if model.is_some() {
+                        self.default_model = model;
+                    }
+                    remaining
+                }
                 Err(mpsc::TryRecvError::Empty) => return None,
                 Err(_) => None,
             };
@@ -62,7 +69,9 @@ impl Meter {
             let (tx, rx) = mpsc::channel();
             self.pending = Some(rx);
             thread::spawn(move || {
-                let _ = tx.send(query(agent).ok().flatten());
+                let mut model = None;
+                let reading = query(agent, &mut model).ok().flatten();
+                let _ = tx.send((reading, model));
             });
         }
         None
@@ -75,7 +84,7 @@ fn left(used: f64) -> Option<u8> {
 }
 fn read_limits(agent: Agent, data: &Value, now: u64) -> Option<u8> {
     match agent {
-        Agent::Codex => {
+        Agent::Codex | Agent::ChatGpt => {
             let limits = data
                 .pointer("/rateLimitsByLimitId/codex")
                 .filter(|v| v.is_object())
@@ -91,7 +100,7 @@ fn read_limits(agent: Agent, data: &Value, now: u64) -> Option<u8> {
                 })
                 .min()
         }
-        Agent::Claude => {
+        Agent::ClaudeCode | Agent::Claude => {
             let limits = &data["rate_limits"];
             if let Some(rows) = limits["limits"].as_array() {
                 if let Some(active) = rows.iter().find(|v| v["is_active"] == true) {
@@ -122,7 +131,7 @@ fn read_limits(agent: Agent, data: &Value, now: u64) -> Option<u8> {
 }
 
 // SDK control requests only. No user message, model turn or access to credential files.
-fn query(agent: Agent) -> io::Result<Option<u8>> {
+fn query(agent: Agent, model: &mut Option<String>) -> io::Result<Option<u8>> {
     let cli = agent.cli();
     let mut cmd = Command::new("/usr/bin/timeout");
     cmd.args(["-k", "2", "15"]).arg(cli.get_program());
@@ -130,8 +139,8 @@ fn query(agent: Agent) -> io::Result<Option<u8>> {
         cmd.env_remove(key);
     }
     match agent {
-        Agent::Codex => cmd.arg("app-server"),
-        Agent::Claude => cmd.args([
+        Agent::Codex | Agent::ChatGpt => cmd.arg("app-server"),
+        Agent::ClaudeCode | Agent::Claude => cmd.args([
             "-p",
             "--input-format",
             "stream-json",
@@ -152,17 +161,23 @@ fn query(agent: Agent) -> io::Result<Option<u8>> {
         agent,
         child.stdin.take().unwrap(),
         BufReader::new(child.stdout.take().unwrap()),
+        model,
     );
     child.wait()?;
     result
 }
-fn exchange(agent: Agent, mut input: impl Write, output: impl BufRead) -> io::Result<Option<u8>> {
+fn exchange(
+    agent: Agent,
+    mut input: impl Write,
+    output: impl BufRead,
+    model: &mut Option<String>,
+) -> io::Result<Option<u8>> {
     let (init, read) = match agent {
-        Agent::Codex => (
+        Agent::Codex | Agent::ChatGpt => (
             json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"aterm","title":"aterm","version":env!("CARGO_PKG_VERSION")}}}),
             json!({"id":2,"method":"account/rateLimits/read"}),
         ),
-        Agent::Claude => (
+        Agent::ClaudeCode | Agent::Claude => (
             json!({"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}),
             json!({"type":"control_request","request_id":"limits","request":{"subtype":"get_usage","skip_behaviors":true}}),
         ),
@@ -175,15 +190,49 @@ fn exchange(agent: Agent, mut input: impl Write, output: impl BufRead) -> io::Re
             continue;
         };
         let response = &v["response"];
-        let data = match agent {
+        let data = match agent.provider() {
             Agent::Codex if v["id"] == 1 && !initialized => {
                 if !v["result"].is_object() {
                     return Ok(None);
                 }
                 writeln!(input, "{}", json!({"method":"initialized","params":{}}))?;
+                writeln!(
+                    input,
+                    "{}",
+                    json!({"id":3,"method":"config/read","params":{}})
+                )?;
+                input.flush()?;
+                initialized = true;
+                continue;
+            }
+            Agent::Codex if initialized && v["id"] == 3 => {
+                *model = v
+                    .pointer("/result/config/model")
+                    .and_then(Value::as_str)
+                    .filter(|id| crate::models::valid(id))
+                    .map(str::to_owned);
+                if model.is_none() {
+                    writeln!(
+                        input,
+                        "{}",
+                        json!({"id":4,"method":"model/list","params":{}})
+                    )?;
+                    input.flush()?;
+                    continue;
+                }
                 None
             }
-            Agent::Claude
+            Agent::Codex if initialized && v["id"] == 4 => {
+                *model = v
+                    .pointer("/result/data")
+                    .and_then(Value::as_array)
+                    .and_then(|items| items.iter().find(|m| m["isDefault"] == true))
+                    .and_then(|m| m["model"].as_str())
+                    .filter(|id| crate::models::valid(id))
+                    .map(str::to_owned);
+                None
+            }
+            Agent::ClaudeCode
                 if v["type"] == "control_response"
                     && response["request_id"] == "init"
                     && !initialized =>
@@ -194,7 +243,7 @@ fn exchange(agent: Agent, mut input: impl Write, output: impl BufRead) -> io::Re
                 None
             }
             Agent::Codex if initialized && v["id"] == 2 => Some(&v["result"]),
-            Agent::Claude
+            Agent::ClaudeCode
                 if initialized
                     && v["type"] == "control_response"
                     && response["request_id"] == "limits" =>
@@ -244,18 +293,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn account_protocols_only_request_usage() {
+    fn account_protocols_read_limits_and_model_without_a_turn() {
         for (a, reply, method, expected) in [
             (
                 Agent::Codex,
                 r#"{"id":1,"result":{}}
 {"method":"account/updated"}
+{"id":3,"result":{"config":{}}}
+{"id":4,"result":{"data":[{"model":"gpt-5.4","isDefault":true}]}}
 {"id":2,"result":{"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":21},"secondary":{"usedPercent":85}}},"rateLimits":{"primary":{"usedPercent":9}}}}"#,
                 "account/rateLimits/read",
                 15,
             ),
             (
-                Agent::Claude,
+                Agent::ClaudeCode,
                 r#"{"type":"control_response","response":{"request_id":"init","subtype":"success","response":{}}}
 {"type":"control_response","response":{"request_id":"limits","subtype":"success","response":{"rate_limits":{"limits":[{"kind":"weekly_scoped","percent":100,"is_active":false},{"kind":"session","percent":27,"is_active":true}]}}}}"#,
                 "get_usage",
@@ -263,10 +314,14 @@ mod tests {
             ),
         ] {
             let mut request = vec![];
+            let mut model = None;
             assert_eq!(
-                exchange(a, &mut request, reply.as_bytes()).unwrap(),
+                exchange(a, &mut request, reply.as_bytes(), &mut model).unwrap(),
                 Some(expected)
             );
+            if a == Agent::Codex {
+                assert_eq!(model.as_deref(), Some("gpt-5.4"));
+            }
             let req = String::from_utf8(request).unwrap();
             assert!(req.contains(method));
             assert!(!req.contains("turn/start") && !req.contains("\"user\""));
@@ -278,8 +333,8 @@ mod tests {
         assert_eq!(read_limits(Agent::Codex, &limits, 54), Some(0));
         assert_eq!(read_limits(Agent::Codex, &limits, 55), Some(1));
         let claude = json!({"rate_limits":{"five_hour":{"used_percentage":15},"seven_day":{"used_percentage":28}}});
-        assert_eq!(read_limits(Agent::Claude, &claude, 0), Some(72));
-        for a in [Agent::Codex, Agent::Claude] {
+        assert_eq!(read_limits(Agent::ClaudeCode, &claude, 0), Some(72));
+        for a in [Agent::Codex, Agent::ClaudeCode] {
             assert_eq!(
                 read_limits(
                     a,

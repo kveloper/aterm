@@ -101,7 +101,30 @@ int ui_text(const char *str, int len, int x, int y, unsigned color, bool draw) {
 }
 
 SDL_Texture *ui_image(const char *file, int *w, int *h) {
-    SDL_Texture *t = IMG_LoadTexture(renderer,file);
+    SDL_Surface *surface = IMG_Load(file);
+    if (!surface) return NULL;
+    // Camera photos can exceed the KMS renderer's maximum texture dimensions.
+    int width, height;
+    if (SDL_GetRenderOutputSize(renderer, &width, &height)) {
+        int limit = (int)SDL_GetNumberProperty(SDL_GetRendererProperties(renderer),
+            SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 0);
+        if (limit > 0) {
+            width = SDL_min(width, limit);
+            height = SDL_min(height, limit);
+        }
+        if (surface->w > width || surface->h > height) {
+            double scale = SDL_min((double)width / surface->w, (double)height / surface->h);
+            SDL_Surface *small = SDL_ScaleSurface(surface,
+                SDL_max(1, (int)(surface->w * scale)), SDL_max(1, (int)(surface->h * scale)),
+                SDL_SCALEMODE_LINEAR);
+            if (small) {
+                SDL_DestroySurface(surface);
+                surface = small;
+            }
+        }
+    }
+    SDL_Texture *t = SDL_CreateTextureFromSurface(renderer, surface);
+    SDL_DestroySurface(surface);
     if (t) { *w = t->w; *h = t->h; }
     return t;
 }

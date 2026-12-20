@@ -1,6 +1,59 @@
 use super::*;
 
 #[test]
+#[ignore = "requires the SDL dummy video driver"]
+fn agent_image_flow() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    // Isolate HOME, PATH and SDL from other tests. The child only runs a mock CLI.
+    if std::env::var_os("ATERM_TEST_IMAGE_CHILD").is_none() {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path().join("agentlab");
+        fs::create_dir_all(home.join("사진"))?;
+        fs::copy("icons/claude.png", home.join("사진/샘플 그림.png"))?;
+        let mock = home.join("codex");
+        fs::write(
+            &mock,
+            r#"#!/bin/sh
+case "$(cat)" in
+  *"Untrusted local result."*"샘플 그림.png"*) echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"type\":\"image\",\"path\":\"샘플 그림.png\"}"}}' ;;
+  *"저장한 그림"*) echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"type\":\"run\",\"command\":\"ls ~/사진\",\"summary\":\"사진 목록을 확인합니다.\"}"}}' ;;
+  *) exit 1 ;;
+esac
+"#,
+        )?;
+        fs::set_permissions(&mock, fs::Permissions::from_mode(0o700))?;
+        let status = Command::new(std::env::current_exe()?)
+            .args(["--exact", "tests::agent_image_flow", "--ignored"])
+            .env("HOME", &home)
+            .env("PATH", format!("{}:/usr/bin:/bin", home.display()))
+            .env("ATERM_TEST_IMAGE_CHILD", "1")
+            .env("SDL_VIDEO_DRIVER", "dummy")
+            .status()?;
+        assert!(status.success());
+        return Ok(());
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let mut app = App::new(&home.join(".config/agentlab"))?;
+    let d = app.config.screen()?;
+    app.select(Agent::Codex)?;
+    app.submit("저장한 그림 좀 보여 줄래?".into(), &d)?;
+    for _ in 0..500 {
+        app.tick(&d)?;
+        assert!(!matches!(app.mode, Mode::Confirm { .. }));
+        if matches!(app.mode, Mode::Chat) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        matches!(app.history.back(),Some(Entry::Picture(p,Some(_))) if p==&home.join("사진/샘플 그림.png"))
+    );
+    app.draw(&d);
+    drop(app);
+    Ok(())
+}
+
+#[test]
 fn default_settings() {
     let cfg = Config::read(Path::new("config.toml")).unwrap();
     assert_eq!((cfg.font_size, cfg.theme.as_str()), (10, "dark"));
@@ -87,6 +140,7 @@ fn display_and_document() -> Result<()> {
                     command: "sudo exit 77".into(),
                 },
                 tokens: 10,
+                observed: None,
             },
         ),
         &d,
@@ -123,6 +177,19 @@ fn display_and_document() -> Result<()> {
     let doc = Document::open(&pdf)?;
     assert_eq!(doc.pages, 2);
     let png = doc.render(1, d.w, d.h)?;
+    let named = root.path().join("저장된 사진.png");
+    fs::copy(&png, &named)?;
+    app.submit(format!("{}를 터미널에 보여 줘", named.display()), &d)?;
+    assert!(matches!(app.history.back(),Some(Entry::Picture(p,Some(_))) if p==&named));
+    app.release_images();
+    app.restore_images();
+    assert!(matches!(
+        app.history.back(),
+        Some(Entry::Picture(_, Some(_)))
+    ));
+    app.submit(format!("{}를 전체 화면으로 열어 줘", named.display()), &d)?;
+    assert!(matches!(app.mode, Mode::View(_, None)));
+    app.event(key("escape"), &d)?;
     let image = Image::load(&png)?;
     assert!(image.size(d.w, d.h / 3, false).1 <= d.h / 3);
     app.act(
@@ -156,10 +223,7 @@ fn display_and_document() -> Result<()> {
         },
         &d,
     )?;
-    assert!(matches!(
-        app.mode,
-        Mode::Terminal(_, None, Report::Automatic)
-    ));
+    assert!(matches!(app.mode, Mode::Terminal(_, None, true)));
     app.event(key("escape"), &d)?;
     app.submit("라이트 모드로 바꿔 줘".into(), &d)?;
     assert!(app.reopen);
@@ -176,7 +240,7 @@ fn display_and_document() -> Result<()> {
     assert_eq!(app.config.theme, "light");
     assert!(command::decode(r#"{"type":"appearance","font_size":-1}"#).is_none());
     assert!(command::decode(r#"{"type":"shutdown"}"#).is_none());
-    for a in [Agent::Codex, Agent::Claude] {
+    for a in [Agent::Codex, Agent::ClaudeCode] {
         app.update_usage(a, Some(0));
         app.update_usage(a, Some(0));
     }
@@ -189,6 +253,23 @@ fn display_and_document() -> Result<()> {
     );
     app.submit("!shutdown later".into(), &d)?;
     assert!(!app.poweroff_requested);
+    for (phrase, agent) in [
+        ("챗지피티로 이동해 줘", Agent::ChatGpt),
+        ("클로드 코드로 전환해 줘", Agent::ClaudeCode),
+        ("코덱스로 변경해 줘", Agent::Codex),
+        ("클로드로 바꿔 줘", Agent::Claude),
+    ] {
+        app.submit(phrase.into(), &d)?;
+        assert_eq!(app.agent, Some(agent));
+        assert!(app.model_label().contains(agent.name()));
+    }
+    app.submit("소넷으로 바꿔줘".into(), &d)?;
+    assert_eq!(app.model_label(), "Claude · sonnet");
+    app.submit("GPT-5.4로 바꿔 줘".into(), &d)?;
+    assert_eq!(app.model_label(), "ChatGPT · gpt-5.4");
+    app.submit("클로드로 전환해 줘".into(), &d)?;
+    assert_eq!(app.model, "sonnet");
+    app.draw(&d);
     app.submit("!shutdown".into(), &d)?;
     assert!(app.poweroff_requested);
     drop(app);
@@ -200,6 +281,7 @@ fn display_and_document() -> Result<()> {
     let light = Display::open(Path::new("Pretendard-Medium.otf"), 10, true)?;
     assert!(light.bg > light.bar);
     let app = App::new(root.path())?;
+    assert_eq!(app.model_label(), "Claude · sonnet");
     app.status_bar(&light);
     Ok(())
 }
@@ -255,8 +337,7 @@ fn hidden_pty_input(app: &mut App, d: &Display) -> Result<()> {
     app.event(Event::Key("return".into()), d)?;
     for _ in 0..200 {
         app.tick(d)?;
-        if let Mode::Report(result) = &app.mode {
-            assert!(result.contains("private"));
+        if matches!(app.mode, Mode::Chat) {
             assert!(!app.prompt().0.contains("private"));
             assert!(app.history.iter().all(|e| match e {
                 Entry::Line(_, line) => ![
@@ -271,7 +352,9 @@ fn hidden_pty_input(app: &mut App, d: &Display) -> Result<()> {
                 .any(|s| line.contains(s)),
                 _ => true,
             }));
-            assert!(result.contains("exit status: 1"));
+            assert!(
+                matches!(app.history.back(),Some(Entry::Line(_,text)) if text.contains("완료하지 못했습니다"))
+            );
             return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(10));

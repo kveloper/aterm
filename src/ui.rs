@@ -235,8 +235,8 @@ impl Image {
         let ratio = (w as f64 / self.w as f64).min(h as f64 / self.h as f64);
         let ratio = if full { ratio } else { ratio.min(1.) };
         (
-            (self.w as f64 * ratio) as i32,
-            (self.h as f64 * ratio) as i32,
+            ((self.w as f64 * ratio) as i32).max(1),
+            ((self.h as f64 * ratio) as i32).max(1),
         )
     }
     pub fn draw(&self, x: i32, y: i32, w: i32, h: i32) {
