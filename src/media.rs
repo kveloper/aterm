@@ -93,7 +93,7 @@ impl Document {
 }
 
 // The caller releases SDL before mpv takes DRM master on the same VT.
-pub fn movie(path: &Path) -> io::Result<()> {
+pub fn movie(path: &Path, font_size: i32) -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let config = dir.path().join("input.conf");
     let script = dir.path().join("time.lua");
@@ -111,6 +111,7 @@ pub fn movie(path: &Path) -> io::Result<()> {
         ])
         .arg(format!("--input-conf={}", config.display()))
         .arg(format!("--script={}", script.display()))
+        .arg(format!("--osd-font-size={font_size}"))
         .arg("--")
         .arg(path)
         .status()?;

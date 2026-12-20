@@ -3,8 +3,35 @@ use super::*;
 #[test]
 fn default_settings() {
     let cfg = Config::read(Path::new("config.toml")).unwrap();
+    assert_eq!((cfg.font_size, cfg.theme.as_str()), (10, "dark"));
     assert!(cfg.volume_up.contains(&"alt+w".to_owned()));
     assert!(cfg.volume_down.contains(&"volumedown".to_owned()));
+}
+
+#[test]
+fn appearance_migration_and_persistence() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("config.toml");
+    let old = include_str!("../config.toml").replace("font_size = 10", "font_size = 22");
+    fs::write(&path, &old)?;
+    assert_eq!(App::new(root.path())?.config.font_size, 10);
+    Config::change(&path, None, Some(22))?;
+    assert_eq!(App::new(root.path())?.config.font_size, 22);
+    let root2 = tempfile::tempdir()?;
+    let other = root2.path().join("config.toml");
+    fs::write(&other, format!("{old}\n# custom\nvolume_name = \"test\"\n"))?;
+    assert_eq!(App::new(root2.path())?.config.font_size, 22);
+    Config::change(&other, Some("light"), Some(16))?;
+    let changed = fs::read_to_string(&other)?;
+    assert!(
+        changed.contains("# custom")
+            && changed.contains("volume_name")
+            && changed.contains("# dark")
+    );
+    assert!(Config::change(&other, Some("blue"), None).is_err());
+    assert!(Config::change(&other, None, Some(99)).is_err());
+    assert_eq!(fs::read_to_string(&other)?, changed);
+    Ok(())
 }
 
 #[test]
@@ -114,9 +141,63 @@ fn display_and_document() -> Result<()> {
     assert!(matches!(app.mode, Mode::Chat));
     app.draw(&d);
     hidden_pty_input(&mut app, &d)?;
+    app.act(
+        Action::Edit {
+            path: app.config_path.clone(),
+        },
+        &d,
+    )?;
+    assert!(matches!(app.mode, Mode::Confirm { .. }));
+    app.event(key("escape"), &d)?;
+    app.act(
+        Action::Run {
+            summary: "시간을 확인합니다.".into(),
+            command: "sudo date".into(),
+        },
+        &d,
+    )?;
+    assert!(matches!(
+        app.mode,
+        Mode::Terminal(_, None, Report::Automatic)
+    ));
+    app.event(key("escape"), &d)?;
+    app.submit("라이트 모드로 바꿔 줘".into(), &d)?;
+    assert!(app.reopen);
+    assert_eq!(app.config.theme, "light");
+    app.submit("글자 크기를 14px로 바꿔 줘".into(), &d)?;
+    assert_eq!(app.config.font_size, 14);
+    app.submit("다크 모드로 전환해 줘".into(), &d)?;
+    assert_eq!(app.config.theme, "dark");
+    app.act(
+        command::decode(r#"{"type":"appearance","theme":"light","font_size":10}"#).unwrap(),
+        &d,
+    )?;
+    assert_eq!(Config::read(&app.config_path)?.font_size, 10);
+    assert_eq!(app.config.theme, "light");
+    assert!(command::decode(r#"{"type":"appearance","font_size":-1}"#).is_none());
+    assert!(command::decode(r#"{"type":"shutdown"}"#).is_none());
+    for a in [Agent::Codex, Agent::Claude] {
+        app.update_usage(a, Some(0));
+        app.update_usage(a, Some(0));
+    }
+    assert_eq!(
+        app.history
+            .iter()
+            .filter(|e| matches!(e,Entry::Line(_,s) if s.contains("!shutdown")))
+            .count(),
+        2
+    );
+    app.submit("!shutdown later".into(), &d)?;
+    assert!(!app.poweroff_requested);
+    app.submit("!shutdown".into(), &d)?;
+    assert!(app.poweroff_requested);
     drop(app);
     drop(d);
-    let light = Display::open(Path::new("Pretendard-Medium.otf"), 18, true)?;
+    let dark = Display::open(Path::new("Pretendard-Medium.otf"), 10, false)?;
+    assert_eq!((dark.bg, dark.bar), (0, 0x191919));
+    assert!(dark.width("한글") > 0);
+    drop(dark);
+    let light = Display::open(Path::new("Pretendard-Medium.otf"), 10, true)?;
     assert!(light.bg > light.bar);
     let app = App::new(root.path())?;
     app.status_bar(&light);

@@ -105,7 +105,14 @@ impl Agent {
                 ]);
             }
             Self::Claude => {
-                cmd.args(["-p", "--output-format", "json", "--tools", ""]);
+                cmd.args([
+                    "-p",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                    "--tools",
+                    "",
+                ]);
             }
         }
         // Keep chat history and shell results out of the process argument list.
@@ -120,6 +127,17 @@ impl Agent {
         let sent = writer
             .join()
             .map_err(|_| io::Error::other("입력 전송 중단"))?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if stdout
+            .lines()
+            .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+            .any(|v| crate::quota::exhausted(&v))
+        {
+            return Ok(Reply {
+                action: Action::Exhausted,
+                tokens: 0,
+            });
+        }
         if out.status.success() {
             sent?;
         }
@@ -128,19 +146,16 @@ impl Agent {
                 "응답을 받지 못했습니다. 로그인 상태와 연결을 확인해 주세요.",
             ));
         }
-        self.parse(&String::from_utf8_lossy(&out.stdout))
+        self.parse(&stdout)
             .ok_or_else(|| io::Error::other("답변을 읽지 못했습니다. 다시 요청해 주세요."))
     }
     fn parse(self, s: &str) -> Option<Reply> {
         let mut tokens = 0;
         let mut last = None;
-        let events: Vec<Value> = match self {
-            Self::Claude => vec![serde_json::from_str(s).ok()?],
-            Self::Codex => s
-                .lines()
-                .filter_map(|line| serde_json::from_str(line).ok())
-                .collect(),
-        };
+        let events: Vec<Value> = s
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
         for v in &events {
             for key in [
                 "input_tokens",
@@ -195,6 +210,20 @@ impl Store {
         )?;
         Ok(())
     }
+    pub fn needs_font_migration(&self) -> rusqlite::Result<bool> {
+        self.0.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM settings WHERE key='font_migrated')",
+            [],
+            |row| row.get(0),
+        )
+    }
+    pub fn finish_font_migration(&self) -> rusqlite::Result<()> {
+        self.0.execute(
+            "INSERT OR IGNORE INTO settings VALUES ('font_migrated','1')",
+            [],
+        )?;
+        Ok(())
+    }
     pub fn selected(&self) -> Option<Agent> {
         let name: String = self
             .0
@@ -215,6 +244,7 @@ impl Store {
         )?;
         Ok(())
     }
+    #[cfg(test)]
     pub fn count(&self, a: Agent) -> u64 {
         self.0
             .query_row(
@@ -299,7 +329,7 @@ fn chat_via_stdin() {
         ),
         (
             Agent::Claude,
-            "-p --output-format json --tools ",
+            "-p --output-format stream-json --verbose --tools ",
             r#"{"type":"result","result":"{\"type\":\"wifi\"}","usage":{"input_tokens":3,"cache_read_input_tokens":8,"output_tokens":4}}"#,
         ),
     ] {

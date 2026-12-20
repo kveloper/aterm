@@ -1,6 +1,6 @@
 # ~/.config/agentlab/config.toml
 theme = "dark" # dark 또는 light
-font_size = 22
+font_size = 10
 volume_step = 5
 # Fn은 펌웨어에서 처리됩니다. 볼륨 키와 Alt 조합을 기본값으로 사용합니다.
 volume_up = ["volumeup", "alt+up", "alt+w"]

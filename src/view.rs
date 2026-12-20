@@ -1,14 +1,5 @@
 use super::*;
 
-fn token_count(n: u64) -> String {
-    if n < 10000 {
-        format!("{n}t")
-    } else if n < 1000000 {
-        format!("{:.1}kt", n as f64 / 1000.)
-    } else {
-        format!("{:.1}Mt", n as f64 / 1000000.)
-    }
-}
 fn cursor(d: &Display, x: i32, y: i32, pre: &str) {
     d.rect(x, y + 2, 2, d.line - 5, d.accent);
     if !pre.is_empty() {
@@ -45,8 +36,8 @@ impl App {
             item(None, s.time.clone(), d.fg),
             item(Some(&icons.volume), s.volume.clone(), d.fg),
             item(Some(&icons.internet), s.network.label.clone(), d.fg),
-            item(Some(&icons.openai), token_count(self.usage[0]), d.fg),
-            item(Some(&icons.claude), token_count(self.usage[1]), d.fg),
+            item(Some(&icons.openai), self.usage[0].label(), d.fg),
+            item(Some(&icons.claude), self.usage[1].label(), d.fg),
             item(Some(&icons.ram), format!("{}%", s.ram), d.fg),
             item(Some(&icons.cpu), format!("{}%", s.cpu), d.fg),
         ];
@@ -229,8 +220,8 @@ impl App {
                 choices.push_str("\n어느 와이파이에 연결할까요? 이름이나 번호를 알려 주세요.");
                 (choices,input)
             }
-            Mode::Confirm{summary,command}=>{
-                let admin=if command.split(|c:char| !c.is_ascii_alphanumeric()).any(|w| matches!(w,"sudo"|"su"|"pkexec")){
+            Mode::Confirm{summary,action}=>{
+                let admin=if matches!(action, Action::Run{command,..} if command.split(|c:char| !c.is_ascii_alphanumeric()).any(|w| matches!(w,"sudo"|"su"|"pkexec"))){
                     "\n관리자 권한을 요청하는 작업입니다."
                 }else{""};
                 (format!("{summary}{admin}\n이 작업을 진행할까요?"),input)

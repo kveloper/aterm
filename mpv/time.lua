@@ -12,7 +12,7 @@ local function draw()
     if w < 1 or h < 1 then return end
     overlay.res_x,overlay.res_y = w,h
     overlay.data = string.format("{\\an3\\pos(%d,%d)\\fs%d\\bord2}%s / %s",
-        w-32,h-28,math.max(20,math.floor(h/32)),
+        w-32,h-28,mp.get_property_number("osd-font-size", 10),
         clock(mp.get_property_number("time-pos")),clock(mp.get_property_number("duration")))
     overlay:update()
 end

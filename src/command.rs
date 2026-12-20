@@ -37,7 +37,13 @@ pub enum Action {
         up: bool,
     },
     Wifi,
+    Appearance {
+        theme: Option<String>,
+        font_size: Option<i32>,
+    },
     Reload,
+    #[serde(skip)]
+    Exhausted,
     #[serde(skip)]
     Quit,
 }
@@ -46,6 +52,11 @@ pub fn decode(raw: &str) -> Option<Action> {
     let action: Action = serde_json::from_str(raw).ok()?;
     match &action {
         Action::Answer { text } if !prose(text) => None,
+        Action::Appearance { theme, font_size }
+            if !appearance_valid(theme.as_deref(), *font_size) =>
+        {
+            None
+        }
         Action::Run { summary, command }
             if !prose(summary)
                 || summary.chars().count() > 200
@@ -88,6 +99,7 @@ pub fn prose(text: &str) -> bool {
         "!wifi",
         "!help",
         "!quit",
+        "!shutdown",
         "!reload",
         "<think",
         "</think",
@@ -174,6 +186,60 @@ pub fn resolve(path: PathBuf) -> PathBuf {
     }
 }
 
+pub fn appearance_valid(theme: Option<&str>, size: Option<i32>) -> bool {
+    (theme.is_some() || size.is_some())
+        && matches!(theme, None | Some("dark" | "light"))
+        && size.is_none_or(|n| (8..=64).contains(&n))
+}
+
+fn appearance(m: &str) -> Option<Action> {
+    let simple = [
+        "으로바꿔줘",
+        "으로변경해줘",
+        "으로해줘",
+        "로바꿔줘",
+        "로전환해줘",
+        "로변경해줘",
+        "로해줘",
+        "로바꿔",
+        "로전환",
+        "로변경",
+        "로해",
+        "켜줘",
+        "해줘",
+    ]
+    .iter()
+    .find_map(|suffix| m.strip_suffix(suffix))
+    .unwrap_or(m);
+    let theme = match simple {
+        "다크모드" | "darkmode" | "어두운모드" => Some("dark"),
+        "라이트모드" | "lightmode" | "밝은모드" => Some("light"),
+        _ => None,
+    };
+    let font_size = [
+        "글자크기",
+        "글씨크기",
+        "폰트크기",
+        "글자",
+        "글씨",
+        "폰트",
+        "fontsize",
+    ]
+    .iter()
+    .find_map(|prefix| simple.strip_prefix(prefix))
+    .and_then(|s| {
+        s.trim_start_matches(['를', '을'])
+            .trim_end_matches("px")
+            .trim_end_matches("픽셀")
+            .parse()
+            .ok()
+    });
+    (theme.is_some() || font_size.is_some()).then(|| Action::Appearance {
+        theme: theme.map(String::from),
+        font_size,
+    })
+}
+
 // Keep login and recovery available without an authenticated agent or internet.
 pub fn local(message: &str) -> Option<Action> {
     let m = message
@@ -181,6 +247,9 @@ pub fn local(message: &str) -> Option<Action> {
         .trim_end_matches(['.', '!', '?'])
         .to_lowercase()
         .replace(' ', "");
+    if let Some(change) = appearance(&m) {
+        return Some(change);
+    }
     match m.as_str() {
         "와이파이"
         | "와이파이연결"

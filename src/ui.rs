@@ -146,7 +146,7 @@ impl Display {
         let (bg, fg, bar, accent, muted) = if light {
             (0xf9faf7, 0x182321, 0xdde6e2, 0x006653, 0x435b57)
         } else {
-            (0x0e1417, 0xe8efeb, 0x213036, 0x7ce4bf, 0xa0b5bb)
+            (0x000000, 0xe8efeb, 0x191919, 0x7ce4bf, 0xa0b5bb)
         };
         let icons = Icons::load(fg, light).inspect_err(|_| unsafe { ui_close() })?;
         Ok(Self {

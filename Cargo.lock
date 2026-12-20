@@ -12,8 +12,10 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "shlex",
  "tempfile",
  "toml",
+ "toml_edit",
  "unicode-segmentation",
 ]
 
