@@ -75,7 +75,7 @@ bash /usr/local/share/agentlab/restore.sh
 
 ## 설정과 권한
 
-[기본 설정](config.toml)은 `~/.config/agentlab/config.toml`에 복사됩니다. `theme`은 `dark` 또는 `light`, `font_size`는 12~64px, `volume_step`은 1~100입니다. `volume_up`과 `volume_down`에는 SDL 스캔 코드 이름을 소문자로 지정합니다. Fn을 펌웨어가 처리하면 프로그램에서 Fn 자체를 감지할 수 없습니다. Fn 조합이 볼륨 키 이벤트를 발생시키는 키보드에서는 그대로 동작합니다. 그 외에는 Alt 조합이나 키보드가 실제 전달하는 키를 사용하세요.
+[기본 설정](config.toml)은 `~/.config/agentlab/config.toml`에 복사됩니다. `theme`은 `dark` 또는 `light`, `font_size`는 12~64px, `volume_step`은 1부터 100입니다. `volume_up`과 `volume_down`에는 SDL 스캔 코드 이름을 소문자로 지정합니다. Fn을 펌웨어가 처리하면 프로그램에서 Fn 자체를 감지할 수 없습니다. Fn 조합이 볼륨 키 이벤트를 발생시키는 키보드에서는 그대로 동작합니다. 그 외에는 Alt 조합이나 키보드가 실제 전달하는 키를 사용하세요.
 
 [에이전트 스킬](skills/agentlab/SKILL.md)을 CLI 요청에 포함합니다. 전체 응답이 한 줄의 내장 명령일 때만 처리합니다. Codex는 읽기 전용 모드에서 셸 도구를 끄고, Claude Code는 내장 도구를 끕니다. 앱이 에이전트의 `!run` 제안을 표시하면 명령 전체를 검토한 뒤 Ctrl+Y로 승인하거나 Esc로 거절합니다. GUI 설치와 agentlab 변경을 포함한 **모든 에이전트 셸 명령**에 이 절차를 적용합니다. 실행 결과 전송도 별도 승인합니다. 사용자가 직접 입력한 `!run`은 즉시 실행됩니다. sudo는 시스템 인증 정책을 따르며 설치기가 무암호 sudo를 설정하지 않습니다. PTY는 줄 단위 명령과 로그인 프롬프트용이며 전체 VT 화면 에뮬레이터가 아닙니다.
 
